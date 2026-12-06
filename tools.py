@@ -5,6 +5,7 @@ import csv
 import math
 import os
 from pathlib import Path
+import random
 import signal
 import struct
 import subprocess
@@ -473,6 +474,71 @@ def experiment(args):
                         table.flush()
 
 
+def generate_locality_trace(out_path, count, total_mib, rate, write_pct=20, seed=720):
+    """Generate a realistic block trace with Zipfian hot spots, sequential runs,
+    Poisson bursts, and read/write mix: start_ns,is_write,offset_bytes."""
+    rng = random.Random(seed)
+    blocks = (total_mib * 1024 * 1024) // BLOCK
+    hot_blocks = max(256, blocks // 10)  # 10% hot working set receives ~75% accesses
+    seq_cursor = 0
+    seq_left = 0
+    t_ns = 0
+    with Path(out_path).open("w", newline="") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(["start_ns", "is_write", "offset_bytes"])
+        for i in range(count):
+            if i > 0:
+                u = max(1e-12, rng.random())
+                dt = max(1, round(-math.log(u) * 1e9 / rate))
+                t_ns += dt
+            is_wr = 1 if rng.randrange(100) < write_pct else 0
+            if seq_left > 0:
+                blk = seq_cursor % blocks
+                seq_cursor += 1
+                seq_left -= 1
+            elif rng.random() < 0.20:
+                # Start a 4..16-block sequential run
+                seq_cursor = rng.randrange(blocks)
+                blk = seq_cursor
+                seq_cursor += 1
+                seq_left = rng.randint(3, 15)
+            elif rng.random() < 0.75:
+                # Hot working set (Pareto/power skew)
+                blk = int((rng.random() ** 2.2) * hot_blocks) % blocks
+            else:
+                blk = rng.randrange(blocks)
+            w.writerow([t_ns, is_wr, blk * BLOCK])
+
+
+def convert_msr_trace(msr_csv, out_path, target_mib, max_rows=50000, rate_scale=1.0):
+    """Convert MSR Cambridge CSV (Timestamp,Hostname,Disk,Type,Offset,Size,Response)
+    to 4 KiB-aligned start_ns,is_write,offset_bytes."""
+    blocks = (target_mib * 1024 * 1024) // BLOCK
+    base_ts = None
+    rows = []
+    with Path(msr_csv).open(newline="") as f:
+        reader = csv.reader(f)
+        for parts in reader:
+            if len(parts) < 5 or not parts[0].strip().lstrip("-").isdigit():
+                continue
+            ts = int(parts[0])
+            op = parts[3].strip().lower()
+            off = int(parts[4])
+            if base_ts is None:
+                base_ts = ts
+            # Windows FILETIME = 100 ns units
+            t_ns = max(0, round(((ts - base_ts) * 100) / rate_scale))
+            is_wr = 1 if op.startswith("w") else 0
+            aligned = ((off // BLOCK) % blocks) * BLOCK
+            rows.append((t_ns, is_wr, aligned))
+            if len(rows) >= max_rows:
+                break
+    with Path(out_path).open("w", newline="") as f:
+        w = csv.writer(f, lineterminator="\n")
+        w.writerow(["start_ns", "is_write", "offset_bytes"])
+        w.writerows(rows)
+
+
 def calibration(args):
     args.output.mkdir(parents=True, exist_ok=False)
     prefix = args.output / "calibration"
@@ -497,6 +563,21 @@ def main():
 
     stats = command.add_parser("summarize")
     stats.add_argument("prefix", type=Path)
+
+    gtrace = command.add_parser("gen-trace")
+    gtrace.add_argument("output", type=Path)
+    gtrace.add_argument("--count", type=int, default=10000)
+    gtrace.add_argument("--mib", type=int, default=16384)
+    gtrace.add_argument("--rate", type=int, default=300)
+    gtrace.add_argument("--write-pct", type=int, default=20)
+    gtrace.add_argument("--seed", type=int, default=720)
+
+    cmsr = command.add_parser("convert-msr")
+    cmsr.add_argument("msr_csv", type=Path)
+    cmsr.add_argument("output", type=Path)
+    cmsr.add_argument("--mib", type=int, default=16384)
+    cmsr.add_argument("--max-rows", type=int, default=50000)
+    cmsr.add_argument("--rate-scale", type=float, default=1.0)
 
     for name in ("calibrate", "experiment"):
         sub = command.add_parser(name)
@@ -530,6 +611,10 @@ def main():
         elif args.command == "summarize":
             for key, value in summarize(args.prefix).items():
                 print(f"{key}: {value}")
+        elif args.command == "gen-trace":
+            generate_locality_trace(args.output, args.count, args.mib, args.rate, args.write_pct, args.seed)
+        elif args.command == "convert-msr":
+            convert_msr_trace(args.msr_csv, args.output, args.mib, args.max_rows, args.rate_scale)
         elif args.command == "calibrate":
             calibration(args)
         else:

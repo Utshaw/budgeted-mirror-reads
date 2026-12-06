@@ -173,6 +173,7 @@ struct WorkloadConfig {
     unsigned burst_period_ms = 2000;
     unsigned write_pct = 0;
     unsigned warmup_reads = 0;
+    bool force_async = false;
     bool verify_payload = true;
     bool allow_raw_write = false;
     std::string trace_path;
@@ -310,6 +311,7 @@ class Run {
             io_uring_prep_read(sqe, files[disk], replica->data.data(), block_size,
                                static_cast<off_t>(request.block * block_size));
         }
+        if (cfg.force_async) sqe->flags |= IOSQE_ASYNC;
         io_uring_sqe_set_data(sqe, &replica->cqe_tag);
         in_flight.push_back(std::move(replica));
         ++request.pending;
@@ -579,7 +581,9 @@ public:
             if (r == -EINTR) continue;
             check(r, "warmup io_uring_wait_cqe");
             auto* tag = static_cast<CqeTag*>(io_uring_cqe_get_data(cqe));
+            const int res = cqe->res;
             io_uring_cqe_seen(&ring, cqe);
+            if (res < 0) check(res, "warmup read");
             for (auto& entry : slots) {
                 if (entry.get() == tag->replica) {
                     if (&entry != &slots.back()) entry = std::move(slots.back());
@@ -661,6 +665,7 @@ void usage() {
         << "      budget-cancel, rate-cap, adaptive, adaptive-budget, disk-a, disk-b\n"
         << "OPTIONS:\n"
         << "  --cancel                  Cancel losing reads on win via io_uring_prep_cancel\n"
+        << "  --force-async             Set IOSQE_ASYNC on replica SQEs\n"
         << "  --hedge-prob Q            Reissue probability in [0,1] for fixed/single-r\n"
         << "  --extra-load F            Token refill per read in [0,2] for rate-cap (default 0.15)\n"
         << "  --rate-cap-burst B        Token bucket cap >= 1.0 for rate-cap (default 10.0)\n"
@@ -710,6 +715,7 @@ int main(int argc, char** argv) {
         for (; idx < argc; ++idx) {
             const std::string_view flag = argv[idx];
             if (flag == "--cancel") opts.cancel_on_win = true;
+            else if (flag == "--force-async") wcfg.force_async = true;
             else if (flag == "--no-verify") wcfg.verify_payload = false;
             else if (flag == "--allow-raw-write") wcfg.allow_raw_write = true;
             else if (flag == "--hedge-prob")

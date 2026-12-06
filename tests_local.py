@@ -10,7 +10,7 @@ import unittest
 
 from solve_singler import load_samples_us, solve_singler
 from study_suite import TimedNoise
-from tools import BLOCK, loser_distribution, prepare, read_rows, summarize
+from tools import BLOCK, convert_msr_trace, generate_locality_trace, loser_distribution, prepare, read_rows, summarize
 
 
 class ConferenceToolsTest(unittest.TestCase):
@@ -96,6 +96,19 @@ class ConferenceToolsTest(unittest.TestCase):
             if any("EINVAL" in r.get("error", "") for r in n.records):
                 self.skipTest("O_DIRECT rejected on temp filesystem")
             n.check()
+
+    def test_trace_generators(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "loc.csv"
+            generate_locality_trace(out, 200, 16, 200, write_pct=25, seed=720)
+            lines = out.read_text().splitlines()
+            self.assertEqual(len(lines), 201)
+            msr = Path(tmp) / "msr.csv"
+            msr.write_text("1000000,hm,0,Read,8192,4096,100\n2000000,hm,0,Write,16384,4096,100\n")
+            conv = Path(tmp) / "conv.csv"
+            convert_msr_trace(msr, conv, target_mib=16)
+            self.assertEqual(conv.read_text().splitlines()[1], "0,0,8192")
+            self.assertEqual(conv.read_text().splitlines()[2], "100000000,1,16384")
 
 
 if __name__ == "__main__":
