@@ -10,6 +10,7 @@ import mmap
 import os
 from pathlib import Path
 import random
+import shutil
 import signal
 import subprocess
 import threading
@@ -146,9 +147,9 @@ def measured(args, prefix, mode, count, depth, delay=0, cap=0, threshold=0, rate
     return summary, transition
 
 
-def calibrate(args):
+def calibrate(args, fixed_rates=None):
     folder = args.output / "calibration"
-    folder.mkdir()
+    folder.mkdir(exist_ok=True)
     rows = []
     for mode in ("disk-a", "disk-b", "less-busy"):
         for repeat in range(args.repeats):
@@ -157,22 +158,42 @@ def calibrate(args):
             rows.append({"mode": mode, "repeat": repeat, **result})
     write_table(folder / "summary.csv", rows)
 
-    capacity = sum(sum(row["useful_reads_per_sec"] for row in rows if row["mode"] == mode)
-                   / args.repeats for mode in ("disk-a", "disk-b"))
-    rates = [max(1, round(capacity * share)) for share in (0.35, 0.70)]
+    if fixed_rates is not None:
+        rates = list(fixed_rates)
+    else:
+        capacity = sum(sum(row["useful_reads_per_sec"] for row in rows if row["mode"] == mode)
+                       / args.repeats for mode in ("disk-a", "disk-b"))
+        rates = [max(1, round(capacity * share)) for share in (0.35, 0.70)]
     require(rates[0] < rates[1], "calibration could not distinguish the two offered rates")
+    paced_count = max(256, round(args.seconds * rates[1]) if args.unified else 3 * rates[1])
     prefix = folder / "paced-moderate"
-    measured(args, prefix, "less-busy", max(256, 3 * rates[1]), args.depth, rate=rates[1])
+    measured(args, prefix, "less-busy", paced_count, args.depth, rate=rates[1])
     samples = [(row["end_ns"] - row["start_ns"]) / 1000
                for row in read_rows(Path(f"{prefix}-logical.csv"))]
     candidates = [math.ceil(percentile(samples, p)) for p in (.75, .90, .95)]
     trials = []
     for delay in sorted(set(candidates)):
-        result, _ = measured(args, folder / f"fixed-{delay}", "fixed", max(256, 3 * rates[1]),
+        result, _ = measured(args, folder / f"fixed-{delay}", "fixed", paced_count,
                              args.depth, delay=delay, rate=rates[1])
         trials.append({"delay_us": delay, **result})
     write_table(folder / "hedge-candidates.csv", trials)
     return rates, candidates
+
+
+def phase_peak_losers(selected, attempts):
+    by_id = {}
+    for attempt in attempts:
+        by_id.setdefault(attempt["id"], 0)
+        by_id[attempt["id"]] += 1
+    events = []
+    for row in selected:
+        if row["winner"] >= 0 and by_id.get(row["id"], 0) == 2 and row["drained_ns"] > row["end_ns"]:
+            events.extend(((row["end_ns"], 1), (row["drained_ns"], -1)))
+    active = peak = 0
+    for _, change in sorted(events):
+        active += change
+        peak = max(peak, active)
+    return peak
 
 
 def phase_rows(prefix, transition, case):
@@ -184,15 +205,113 @@ def phase_rows(prefix, transition, case):
         ids = {row["id"] for row in selected}
         attempts = [row for row in replicas if row["id"] in ids]
         require(bool(selected), f"no arrivals in phase {phase} for {case}")
+        latencies = [(r["end_ns"] - r["start_ns"]) / 1000 for r in selected]
         rows.append({
             "case": case, "phase_at_arrival": phase, "logical_reads": len(selected),
-            "p99_us": percentile([(r["end_ns"] - r["start_ns"]) / 1000 for r in selected], .99),
+            "p50_us": percentile(latencies, .50),
+            "p99_us": percentile(latencies, .99),
             "replicas_per_success": len(attempts) / len(selected),
             "alternate_wins": sum(r["attempt"] == 2 and r["winner"] for r in attempts),
+            "peak_outstanding_losers": phase_peak_losers(selected, attempts),
             "admitted_after_transition": sum(r["admitted_ns"] >= transition for r in selected),
             "finished_after_transition": sum(r["end_ns"] >= transition for r in selected),
         })
     return rows
+
+
+def parse_pair(text, depth):
+    parts = text.split(":")
+    require(len(parts) == 2, f"invalid P:T pair: {text}")
+    cap, thresh = int(parts[0]), int(parts[1])
+    require(1 <= cap <= 4096 and 0 <= thresh < depth,
+            f"out-of-range P:T pair {text} for depth {depth}")
+    return cap, thresh
+
+
+def build_schedule(args, delay, candidates):
+    if args.fixed_delays is not None:
+        fixed_delays = sorted(set(args.fixed_delays))
+    elif args.unified:
+        fixed_delays = sorted(set([*candidates, 12500, 16000, 22000]))
+    else:
+        fixed_delays = [delay]
+
+    if args.thresholds is not None:
+        thresholds = list(dict.fromkeys(args.thresholds))
+    elif args.unified:
+        thresholds = [t for t in (1, 2, 4, 0) if t < args.depth]
+    else:
+        thresholds = [args.threshold]
+
+    if args.budget_delays is not None:
+        budget_delays = [d for d in sorted(set(args.budget_delays)) if d != delay]
+    elif args.unified:
+        cand_low = candidates[0] if len(candidates) >= 3 else round(delay * 0.78)
+        cand_high = candidates[2] if len(candidates) >= 3 else round(delay * 1.07)
+        budget_delays = [d for d in sorted(set([cand_low, cand_high, 12500])) if d != delay]
+    else:
+        budget_delays = []
+
+    if args.budget_delta_configs is not None:
+        delta_pairs = [parse_pair(item, args.depth) for item in args.budget_delta_configs]
+    elif args.unified:
+        delta_pairs = [(cap, thresh) for cap, thresh in ((2, args.threshold), (4, 4))
+                       if thresh < args.depth]
+    else:
+        delta_pairs = []
+
+    if args.unified:
+        fixed_delays = sorted(set(fixed_delays) | set(budget_delays))
+
+    if args.early_thresholds is not None:
+        early_thresholds = list(dict.fromkeys(args.early_thresholds))
+    elif args.unified:
+        early_thresholds = [t for t in (1, 0) if t < args.depth]
+    else:
+        early_thresholds = []
+
+    early_permits = args.early_permits if args.early_permits is not None else args.permits
+
+    base = [("round-robin", 0, 0, 0), ("less-busy", 0, 0, 0)]
+    base += [("fixed", d, 0, 0) for d in fixed_delays]
+    base += [("budget", delay, cap, thresh) for thresh in thresholds for cap in args.permits]
+    base += [("budget", d, cap, thresh) for d in budget_delays for cap, thresh in delta_pairs]
+    base += [("budget-early", delay, cap, thresh)
+             for thresh in early_thresholds for cap in early_permits]
+    base = list(dict.fromkeys(base))
+    return {
+        "fixed_delays_us": fixed_delays,
+        "thresholds": thresholds,
+        "budget_delays_us": budget_delays,
+        "budget_delta_configs": delta_pairs,
+        "early_thresholds": early_thresholds,
+        "early_permits": early_permits,
+        "base_configs": base,
+    }
+
+
+def validate_case(prefix, rate, count, mode, cap, scenario, traces):
+    env_file = Path(f"{prefix}-environment.json")
+    logical_file = Path(f"{prefix}-logical.csv")
+    replica_file = Path(f"{prefix}-replica.csv")
+    require(env_file.is_file() and logical_file.is_file() and replica_file.is_file(),
+            f"missing output files for {prefix}")
+    env = json.loads(env_file.read_text())
+    transition = env.get("transition_ns")
+    if scenario == "transition":
+        require(transition is not None, f"missing transition timestamp for {prefix}")
+    metrics = summarize(prefix)
+    require(metrics["logical_reads"] == count and metrics["invalid_replicas"] == 0,
+            f"incomplete or invalid foreground reads: {prefix}")
+    logical = read_rows(logical_file)
+    trace = [(r["start_ns"], r["offset"]) for r in logical]
+    require(all(start == i * 1_000_000_000 // rate for i, (start, _) in enumerate(trace)),
+            f"arrival mismatch: {prefix}")
+    trace_hash = hashlib.sha256(repr(trace).encode()).hexdigest()
+    require(traces.setdefault(rate, trace_hash) == trace_hash, f"trace mismatch: {prefix}")
+    if mode in ("budget", "budget-early"):
+        require(metrics["peak_active_permits"] <= cap, f"permit overrun: {prefix}")
+    return metrics, transition, trace_hash
 
 
 def experiment(args):
@@ -212,55 +331,103 @@ def experiment(args):
             digests.append(hashlib.file_digest(stream, "sha256").hexdigest())
     require(digests[0] == digests[1], "replica SHA-256 hashes differ")
 
-    args.output.mkdir(parents=True, exist_ok=False)
-    rates, candidates = calibrate(args)
-    delay = candidates[1]
-    settings = {
-        "kernel": shell("uname", "-srmo"), "drives": drives, "replica_sha256": digests[0],
-        "files": {str(p): p.stat().st_size for p in files}, "rates": rates,
-        "candidate_delays_us": candidates, "selected_delay_us": delay,
-        "delay_rule": "p90 of the independent moderate-load less-busy calibration",
-        "seconds": args.seconds, "repeats": args.repeats, "seed": args.seed,
-        "logical_depth": args.depth, "physical_depth": 4 * args.depth,
-        "noise_depth_per_drive": args.noise_depth, "permit_counts": args.permits,
-        "threshold": args.threshold, "cpu_affinity": sorted(os.sched_getaffinity(0)),
-        "cache_protocol": "4 KiB O_DIRECT for all reads, identical traces and noise warmup; device caches left enabled",
-    }
-    (args.output / "environment.json").write_text(json.dumps(settings, indent=2) + "\n")
+    env_path = args.output / "environment.json"
+    if args.resume and env_path.is_file():
+        settings = json.loads(env_path.read_text())
+        for field, actual in (("seconds", args.seconds), ("repeats", args.repeats),
+                              ("seed", args.seed), ("logical_depth", args.depth),
+                              ("noise_depth_per_drive", args.noise_depth)):
+            require(settings.get(field) == actual,
+                    f"resume mismatch on {field}: expected {settings.get(field)}, got {actual}")
+        rates = settings["rates"]
+        candidates = settings["candidate_delays_us"]
+        delay = settings["selected_delay_us"]
+        if "schedule" in settings:
+            schedule = settings["schedule"]
+        else:
+            schedule = build_schedule(args, delay, candidates)
+    else:
+        args.output.mkdir(parents=True, exist_ok=args.resume)
+        if args.rates is not None and args.base_delay_us is not None:
+            rates = list(args.rates)
+            delay = args.base_delay_us
+            candidates = sorted(set(args.fixed_delays)) if args.fixed_delays else [delay]
+        else:
+            rates, candidates = calibrate(args, fixed_rates=args.rates)
+            delay = args.base_delay_us if args.base_delay_us is not None else candidates[1]
+        schedule = build_schedule(args, delay, candidates)
+        settings = {
+            "kernel": shell("uname", "-srmo"), "drives": drives, "replica_sha256": digests[0],
+            "files": {str(p): p.stat().st_size for p in files}, "rates": rates,
+            "candidate_delays_us": candidates, "selected_delay_us": delay,
+            "delay_rule": "locked --base-delay-us" if args.base_delay_us is not None
+                          else "p90 of the independent moderate-load less-busy calibration",
+            "unified": args.unified, "seconds": args.seconds, "repeats": args.repeats,
+            "seed": args.seed, "logical_depth": args.depth, "physical_depth": 4 * args.depth,
+            "noise_depth_per_drive": args.noise_depth, "permit_counts": args.permits,
+            "threshold": args.threshold, "schedule": schedule,
+            "cpu_affinity": sorted(os.sched_getaffinity(0)),
+            "cache_protocol": "4 KiB O_DIRECT for all reads, identical traces and noise warmup; device caches left enabled",
+        }
+        env_path.write_text(json.dumps(settings, indent=2) + "\n")
 
-    regular = [("round-robin", 0, 0, 0), ("less-busy", 0, 0, 0), ("fixed", delay, 0, 0)]
-    regular += [("budget", delay, cap, args.threshold) for cap in args.permits]
+    regular = [tuple(item) for item in schedule["base_configs"]]
     conditions = [(rate, scenario) for rate in rates for scenario in ("none", "a", "b", "both")]
     conditions.append((rates[1], "transition"))
+
+    planned_runs = 0
+    for _, scenario in conditions:
+        configs = regular.copy()
+        if scenario == "transition":
+            configs += [("budget", delay, cap, 0) for cap in args.permits]
+        planned_runs += len(list(dict.fromkeys(configs))) * args.repeats
+    est_hours = planned_runs * (args.seconds + 0.6) / 3600
+    print(f"Locked rates={rates}, delay_us={delay}, fixed_delays={schedule['fixed_delays_us']}, "
+          f"planned_runs={planned_runs} (~{est_hours:.2f} h)", flush=True)
+    if args.calibrate_only:
+        return
+
     runs = args.output / "runs"
-    runs.mkdir()
+    runs.mkdir(exist_ok=True)
     traces = {}
+    summary_rows = []
     transition_rows = []
+    reused = 0
+    executed = 0
+
     with (args.output / "summary.csv").open("w", newline="") as stream:
         writer = None
         for rate, scenario in conditions:
             configs = regular.copy()
             if scenario == "transition":
                 configs += [("budget", delay, cap, 0) for cap in args.permits]
+            configs = list(dict.fromkeys(configs))
+            count = round(rate * args.seconds)
             for repeat in range(args.repeats):
                 shift = repeat % len(configs)
                 for mode, hedge_delay, cap, threshold in configs[shift:] + configs[:shift]:
                     case = f"rate{rate}-{scenario}-r{repeat}-{mode}-{hedge_delay}-{cap}-{threshold}"
-                    print(case, flush=True)
                     folder = runs / case
-                    folder.mkdir()
                     prefix = folder / "run"
-                    metrics, transition = measured(
-                        args, prefix, mode, round(rate * args.seconds), args.depth,
-                        hedge_delay, cap, threshold, rate, scenario)
-                    logical = read_rows(Path(f"{prefix}-logical.csv"))
-                    trace = [(r["start_ns"], r["offset"]) for r in logical]
-                    require(all(start == i * 1_000_000_000 // rate
-                                for i, (start, _) in enumerate(trace)), f"arrival mismatch: {case}")
-                    trace_hash = hashlib.sha256(repr(trace).encode()).hexdigest()
-                    require(traces.setdefault(rate, trace_hash) == trace_hash, f"trace mismatch: {case}")
-                    if mode == "budget":
-                        require(metrics["peak_active_permits"] <= cap, f"permit overrun: {case}")
+                    loaded = False
+                    if args.resume and folder.is_dir():
+                        try:
+                            metrics, transition, trace_hash = validate_case(
+                                prefix, rate, count, mode, cap, scenario, traces)
+                            loaded = True
+                            reused += 1
+                            print(f"{case} [resumed]", flush=True)
+                        except (OSError, ValueError, KeyError, json.JSONDecodeError):
+                            shutil.rmtree(folder)
+                    if not loaded:
+                        print(case, flush=True)
+                        folder.mkdir(exist_ok=True)
+                        metrics, transition = measured(
+                            args, prefix, mode, count, args.depth,
+                            hedge_delay, cap, threshold, rate, scenario)
+                        metrics, transition, trace_hash = validate_case(
+                            prefix, rate, count, mode, cap, scenario, traces)
+                        executed += 1
                     if transition is not None:
                         transition_rows.extend(phase_rows(prefix, transition, case))
                     row = {"case": case, "environment": "native-linux", "mode": mode,
@@ -268,12 +435,14 @@ def experiment(args):
                            "seed": args.seed, "delay_us": hedge_delay, "permit_limit": cap,
                            "threshold": threshold, "offered_reads_per_sec": rate,
                            "trace_sha256": trace_hash, "transition_ns": transition, **metrics}
+                    summary_rows.append(row)
                     if writer is None:
                         writer = csv.DictWriter(stream, fieldnames=row.keys(), lineterminator="\n")
                         writer.writeheader()
                     writer.writerow(row)
                     stream.flush()
     write_table(args.output / "transition-phases.csv", transition_rows)
+    print(f"Completed: total={len(summary_rows)}, executed={executed}, reused={reused}", flush=True)
 
 
 def main():
@@ -281,19 +450,46 @@ def main():
     for path in ("a", "b", "noise_a", "noise_b", "output"):
         parser.add_argument(path, type=Path)
     parser.add_argument("--binary", type=Path, default=Path("./mirror"))
-    parser.add_argument("--seconds", type=float, default=3)
+    parser.add_argument("--seconds", type=float, default=None)
     parser.add_argument("--depth", type=int, default=8)
     parser.add_argument("--noise-depth", type=int, default=2)
-    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--repeats", type=int, default=None)
     parser.add_argument("--permits", type=int, nargs="+", default=[1, 2, 4])
     parser.add_argument("--threshold", type=int, default=1)
     parser.add_argument("--seed", type=int, default=720)
+    parser.add_argument("--unified", action="store_true",
+                        help="Run the unified 10s x 5 matrix across Delta, P x T, and budget-early")
+    parser.add_argument("--calibrate-only", action="store_true",
+                        help="Calibrate rates/delays, write environment.json, and exit")
+    parser.add_argument("--resume", action="store_true",
+                        help="Resume into an existing output directory, reusing validated runs")
+    parser.add_argument("--rates", type=int, nargs=2, metavar=("LOW", "HIGH"), default=None)
+    parser.add_argument("--base-delay-us", type=int, default=None)
+    parser.add_argument("--fixed-delays", type=int, nargs="+", default=None)
+    parser.add_argument("--budget-delays", type=int, nargs="+", default=None)
+    parser.add_argument("--budget-delta-configs", nargs="+", default=None,
+                        help="Pairs like 2:1 4:4 for budget Delta sweep")
+    parser.add_argument("--thresholds", type=int, nargs="+", default=None)
+    parser.add_argument("--early-thresholds", type=int, nargs="+", default=None)
+    parser.add_argument("--early-permits", type=int, nargs="+", default=None)
     args = parser.parse_args()
+    if args.seconds is None:
+        args.seconds = 10.0 if args.unified else 3.0
+    if args.repeats is None:
+        args.repeats = 5 if args.unified else 3
+    if args.rates is not None and (args.rates[0] < 1 or args.rates[0] >= args.rates[1]):
+        parser.error("--rates LOW HIGH requires 1 <= LOW < HIGH")
+    if args.base_delay_us is not None and not 0 <= args.base_delay_us <= 10_000_000:
+        parser.error("--base-delay-us must be in [0, 10000000]")
     if (args.seconds < 1 or not 1 <= args.depth <= 1024 or args.noise_depth < 1
             or args.repeats < 3 or len(set(args.permits)) not in (2, 3)
             or len(set(args.permits)) != len(args.permits) or not all(1 <= cap <= 4096 for cap in args.permits)
             or not 1 <= args.threshold < args.depth):
         parser.error("use at least 1 second, three repeats, two or three distinct positive permit counts, and a threshold below depth")
+    if args.thresholds is not None and not all(0 <= t < args.depth for t in args.thresholds):
+        parser.error("all --thresholds values must be in [0, depth)")
+    if args.early_thresholds is not None and not all(0 <= t < args.depth for t in args.early_thresholds):
+        parser.error("all --early-thresholds values must be in [0, depth)")
     try:
         experiment(args)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

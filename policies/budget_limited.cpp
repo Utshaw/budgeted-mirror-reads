@@ -6,12 +6,14 @@ namespace {
 class BudgetLimitedPolicy final : public LessBusyPolicy {
     unsigned permit_limit;
     unsigned alternate_threshold;
+    bool release_on_win;
 
 public:
-    BudgetLimitedPolicy(unsigned limit, unsigned threshold)
-        : permit_limit(limit), alternate_threshold(threshold) {}
+    BudgetLimitedPolicy(unsigned limit, unsigned threshold, bool early_release)
+        : permit_limit(limit), alternate_threshold(threshold), release_on_win(early_release) {}
 
     bool hedges() const override { return true; }
+    bool releases_permit_on_win() const override { return release_on_win; }
 
     Hedge hedge(unsigned held_permits, unsigned alternate_outstanding) const override {
         if (held_permits >= permit_limit ||
@@ -23,8 +25,9 @@ public:
 
 }  // namespace
 
-std::unique_ptr<ReadPolicy> make_budget_policy(unsigned permit_limit, unsigned alternate_threshold) {
-    return std::make_unique<BudgetLimitedPolicy>(permit_limit, alternate_threshold);
+std::unique_ptr<ReadPolicy> make_budget_policy(unsigned permit_limit, unsigned alternate_threshold,
+                                               bool release_on_win) {
+    return std::make_unique<BudgetLimitedPolicy>(permit_limit, alternate_threshold, release_on_win);
 }
 
 }  // namespace mirror

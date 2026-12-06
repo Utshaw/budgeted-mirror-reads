@@ -15,7 +15,7 @@ from contextlib import ExitStack, contextmanager
 from statistics import median
 
 BLOCK = 4096
-MODES = ("round-robin", "less-busy", "fixed", "budget")
+MODES = ("round-robin", "less-busy", "fixed", "budget", "budget-early")
 INTERFERENCE_ORDER = ("none", "a", "b", "both")
 
 
@@ -167,7 +167,7 @@ def smoke(binary):
             if mode == "fixed":
                 require(result["replica_reads"] == 512 and
                         result["peak_active_permits"] == 0, mode)
-            if mode == "budget":
+            if mode in ("budget", "budget-early"):
                 require(result["peak_active_permits"] == 1 and
                         256 < result["replica_reads"] < 512, mode)
 
@@ -195,6 +195,17 @@ def smoke(binary):
 
         a.write_bytes(bytes(BLOCK))
         b.write_bytes(bytes(BLOCK))
+        for release_mode, expected_permits in (("budget", [1, 0] * 32), ("budget-early", [0, 0] * 32)):
+            prefix = root / f"{release_mode}-release"
+            finished(run(binary, a, b, prefix, release_mode, 32, 1, 0, 1, 0, 720))
+            rel_result = summarize(prefix)
+            require(rel_result["replica_reads"] == 64 and rel_result["peak_active_permits"] == 1,
+                    f"{release_mode} release check failed")
+            require(all(row["permit"] == 1 for row in read_rows(Path(f"{prefix}-logical.csv"))),
+                    f"{release_mode} permit flag was not recorded")
+            rel_completions = read_rows(Path(f"{prefix}-replica.csv"))
+            require([row["permits_after_completion"] for row in rel_completions] == expected_permits,
+                    f"{release_mode} unexpected permit release order")
         prefix = root / "interrupt"
         process = run(binary, a, b, prefix, "fixed", 1000000, 32, 0, 1, 0, 720)
         time.sleep(.2)

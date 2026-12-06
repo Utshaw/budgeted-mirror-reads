@@ -68,6 +68,7 @@ struct Request {
     unsigned issued = 0;
     int winner = -1;
     bool permit = false;
+    bool permit_active = false;
 };
 
 struct Replica {
@@ -161,11 +162,18 @@ class Run {
         if (request.logical_end < 0 && (winner || request.pending == 0)) {
             request.logical_end = done;
             if (!winner) ++errors;
+            if (policy.releases_permit_on_win() && request.permit_active) {
+                --permits;
+                request.permit_active = false;
+            }
         }
-        // A hedge permit covers both reads, including any loser still in flight.
+        // Hold permits until both attempts drain unless the policy releases on logical completion.
         if (request.pending == 0) {
             request.drained = done;
-            if (request.permit) --permits;
+            if (request.permit_active) {
+                --permits;
+                request.permit_active = false;
+            }
         }
         completions.push_back({request.id, replica->disk, replica->attempt,
                                done, replica->start, result, valid, winner, replica->permits_at_submit, permits});
@@ -205,6 +213,7 @@ class Run {
             if (hedge == mirror::Hedge::permit) {
                 ++permits;
                 request->permit = true;
+                request->permit_active = true;
             }
             queue_read(*request, alternate);
         }
@@ -332,7 +341,7 @@ public:
 int main(int argc, char** argv) {
     if (argc != 11 && argc != 12) {
         std::cerr << "Usage: mirror A B MODE COUNT DEPTH DELAY_US PERMITS THRESHOLD SEED LOG_PREFIX [OFFERED_READS_PER_SECOND]\n"
-                  << "MODE: round-robin, less-busy, fixed, budget. THRESHOLD=0 disables the threshold.\n";
+                  << "MODE: round-robin, less-busy, fixed, budget, budget-early. THRESHOLD=0 disables the threshold.\n";
         return 1;
     }
     try {

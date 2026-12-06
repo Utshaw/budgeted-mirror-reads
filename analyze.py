@@ -42,9 +42,12 @@ def compare(rows, output):
         require(baseline.keys() == {"round-robin", "less-busy"} and fixed,
                 "missing baseline in an experiment group")
         for row in group:
-            if row["mode"] != "budget":
+            if row["mode"] not in ("budget", "budget-early"):
                 continue
-            matches = dict(baseline, fixed=fixed[int(row["delay_us"])])
+            matches = dict(baseline)
+            row_delay = int(row["delay_us"])
+            if row_delay in fixed:
+                matches["fixed"] = fixed[row_delay]
             for label, other in matches.items():
                 require(row["logical_reads"] == other["logical_reads"],
                         "matched runs used different logical read counts")
@@ -52,7 +55,7 @@ def compare(rows, output):
                         "matched runs used different arrival traces")
                 comparisons.append({
                     **{k: row[k] for k in ("depth", "interference", "repeat", "seed",
-                                          "delay_us", "permit_limit", "threshold")},
+                                          "mode", "delay_us", "permit_limit", "threshold")},
                     "offered_reads_per_sec": row.get("offered_reads_per_sec", ""),
                     "baseline": label,
                     **{f"budget_{metric}": row[metric] for metric in metrics},
@@ -78,12 +81,13 @@ def describe(rows, by_run, comparisons):
         conditions[rate, depth, noise][config].append(row)
 
     n_reads = sum(int(r["logical_reads"]) for r in rows)
-    cap_rows = [r for r in rows if r["mode"] == "budget"]
+    cap_rows = [r for r in rows if r["mode"] in ("budget", "budget-early")]
     require(all(int(r["peak_active_permits"]) <= int(r["permit_limit"]) for r in cap_rows),
             "a run exceeded its permit limit")
-    enabled_thresholds = any(int(r["threshold"]) > 0 for r in cap_rows)
+    drain_rows = [r for r in rows if r["mode"] == "budget"]
+    enabled_thresholds = any(int(r["threshold"]) > 0 for r in drain_rows)
     lines = [
-        "# Milestone 3 Experiment Analysis", "",
+        "# Experiment Analysis", "",
         f"Analyzed {len(rows):,} runs and {n_reads:,} logical reads. "
         f"All runs had zero failed logical reads and zero invalid replica reads.", "",
         "## Latency and duplicate I/O by condition", "",
@@ -92,8 +96,8 @@ def describe(rows, by_run, comparisons):
         "threshold-disabled ablation. The delay is in microseconds. Duplicate rates are "
         "duplicates divided by logical reads.", "",
         "| Offered reads/s | Depth | Interference | Round-robin p99 µs | Less-busy p99 µs | "
-        "Fixed p99 µs (delay, duplicates) | Budget p99 µs (delay, permits, duplicates) |",
-        "|---:|---|---:|---:|---|---|",
+        "Fixed p99 µs (delay, duplicates) | Budget p99 µs (delay, permits, threshold, duplicates) |",
+        "|---:|---|---:|---:|---|---|---|",
     ]
 
     def mid(runs, metric):
@@ -112,7 +116,7 @@ def describe(rows, by_run, comparisons):
             f"{mid(fixed, 'p99_us'):.1f} ({fixed_cfg[1]}, "
             f"{mid(fixed, 'duplicate_fraction'):.1%}) | "
             f"{mid(budget, 'p99_us'):.1f} ({budget_cfg[1]}, "
-            f"{budget_cfg[2]}, {mid(budget, 'duplicate_fraction'):.1%}) |"
+            f"{budget_cfg[2]}, {budget_cfg[3]}, {mid(budget, 'duplicate_fraction'):.1%}) |"
         )
 
     lines += ["", "## Paired comparisons across settings", "",
@@ -123,7 +127,7 @@ def describe(rows, by_run, comparisons):
               "Lower p99 and fewer replicas | Median p99 change | Median replica count change | Median throughput change |",
               "|---|---:|---:|---:|---:|---:|---:|---:|"]
     for baseline in ("round-robin", "less-busy", "fixed"):
-        pairs = [p for p in comparisons if p["baseline"] == baseline and
+        pairs = [p for p in comparisons if p["baseline"] == baseline and p.get("mode", "budget") == "budget" and
                  (int(p["threshold"]) > 0 or not enabled_thresholds)]
         lower_latency = sum(p["p99_delta_pct"] < 0 for p in pairs)
         lower_io = sum(p["replica_delta_pct"] < 0 for p in pairs)
@@ -132,6 +136,31 @@ def describe(rows, by_run, comparisons):
                      f"{mid(pairs, 'p99_delta_pct'):+.1f}% | "
                      f"{mid(pairs, 'replica_delta_pct'):+.1f}% | "
                      f"{mid(pairs, 'throughput_delta_pct'):+.1f}% |")
+
+    early_pairs = []
+    for group in by_run.values():
+        early_rows = [r for r in group if r["mode"] == "budget-early"]
+        for early_row in early_rows:
+            drain_row = next((r for r in group if r["mode"] == "budget" and
+                              budget_config(r) == budget_config(early_row)), None)
+            if drain_row is not None:
+                early_pairs.append((drain_row, early_row))
+    if early_pairs:
+        lines += ["", "## Permit-release ablation (permit-until-drain vs. early release)", "",
+                  "| Offered reads/s | Interference | Repeat | Permits | Threshold | p99 delta | "
+                  "Replicas drain -> early | Peak losers drain -> early |",
+                  "|---:|---|---:|---:|---:|---:|---|---|"]
+        for drain_row, early_row in early_pairs:
+            los_drain = drain_row.get("peak_outstanding_losers", "n/a")
+            los_early = early_row.get("peak_outstanding_losers", "n/a")
+            lines.append(
+                f"| {drain_row.get('offered_reads_per_sec', '')} | {drain_row['interference']} | "
+                f"{int(drain_row['repeat']) + 1} | {drain_row['permit_limit']} | {drain_row['threshold']} | "
+                f"{delta(early_row['p99_us'], drain_row['p99_us']):+.1f}% | "
+                f"{float(drain_row.get('replicas_per_success', 0)):.3f} -> "
+                f"{float(early_row.get('replicas_per_success', 0)):.3f} | "
+                f"{los_drain} -> {los_early} |"
+            )
 
     ablation = []
     for group in by_run.values():

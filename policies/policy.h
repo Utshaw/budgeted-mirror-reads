@@ -16,6 +16,7 @@ public:
     virtual unsigned choose_primary(unsigned id, const OutstandingReads& outstanding) = 0;
     virtual bool hedges() const { return false; }
     virtual Hedge hedge(unsigned, unsigned) const { return Hedge::none; }
+    virtual bool releases_permit_on_win() const { return false; }
 };
 
 class LessBusyPolicy : public ReadPolicy {
