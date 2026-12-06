@@ -116,11 +116,13 @@ def main():
         report["jitter"][label] = probe_jitter(path, reads=args.reads)
 
     if args.cancel_probe.exists():
-        for depth in (1, 8, 16):
-            for delay_us in (0, 200, 1000):
-                print(f"Running cancel_probe depth={depth} delay_us={delay_us}...", flush=True)
-                res = run_cmd([str(args.cancel_probe), str(args.a), "40", str(depth), str(delay_us)])
-                report["cancel_probe"].append({"depth": depth, "delay_us": delay_us, **res})
+        cp_bin = str(args.cancel_probe.resolve())
+        for extra in ([], ["--force-async"]):
+            for depth in (1, 8, 16):
+                for delay_us in (0, 200, 1000):
+                    print(f"Running cancel_probe depth={depth} delay_us={delay_us} extra={extra}...", flush=True)
+                    res = run_cmd([cp_bin, str(args.a), "30", str(depth), str(delay_us), "720", *extra])
+                    report["cancel_probe"].append({"depth": depth, "delay_us": delay_us, "extra": extra, **res})
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2) + "\n")

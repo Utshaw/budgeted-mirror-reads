@@ -69,8 +69,8 @@ double pct(std::vector<double> vals, double q) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 5 || argc > 6) {
-        std::cerr << "Usage: cancel_probe PATH BATCHES DEPTH CANCEL_DELAY_US [SEED]\n";
+    if (argc < 5 || argc > 7) {
+        std::cerr << "Usage: cancel_probe PATH BATCHES DEPTH CANCEL_DELAY_US [SEED] [--force-async]\n";
         return 1;
     }
     try {
@@ -78,7 +78,16 @@ int main(int argc, char** argv) {
         const unsigned batches = static_cast<unsigned>(std::stoul(argv[2]));
         const unsigned depth = static_cast<unsigned>(std::stoul(argv[3]));
         const unsigned cancel_delay_us = static_cast<unsigned>(std::stoul(argv[4]));
-        const unsigned seed = argc == 6 ? static_cast<unsigned>(std::stoul(argv[5])) : 720;
+        unsigned seed = 720;
+        bool force_async = false;
+        for (int i = 5; i < argc; ++i) {
+            if (std::string(argv[i]) == "--force-async") force_async = true;
+            else seed = static_cast<unsigned>(std::stoul(argv[i]));
+        }
+        // Decorrelate LBAs across consecutive invocations with different depth/delay
+        const uint64_t eff_seed = static_cast<uint64_t>(seed) ^
+                                  (static_cast<uint64_t>(depth) * 0x9e3779b97f4a7c15ULL) ^
+                                  (static_cast<uint64_t>(cancel_delay_us) * 0xbf58476d1ce4e5b9ULL);
 
         int fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
         if (fd < 0) throw std::runtime_error(std::string("open: ") + std::strerror(errno));
@@ -89,7 +98,7 @@ int main(int argc, char** argv) {
         if (io_uring_queue_init(std::max(64U, 4 * depth), &ring, 0) < 0)
             throw std::runtime_error("io_uring_queue_init failed");
 
-        std::mt19937_64 rng(seed);
+        std::mt19937_64 rng(eff_seed);
         std::uniform_int_distribution<uint64_t> pick(0, blocks - 1);
         const auto t0 = Clock::now();
         auto now_ns = [&]() {
@@ -110,6 +119,7 @@ int main(int argc, char** argv) {
                     auto* sqe = io_uring_get_sqe(&ring);
                     io_uring_prep_read(sqe, fd, slot->buf.data(), kBlock,
                                        static_cast<off_t>(pick(rng) * kBlock));
+                    if (force_async) sqe->flags |= IOSQE_ASYNC;
                     io_uring_sqe_set_data(sqe, &slot->tag);
                     reads.push_back(std::move(slot));
                 }
@@ -175,7 +185,8 @@ int main(int argc, char** argv) {
         close(fd);
 
         const uint64_t total_c = cancels_ok + cancels_ealready + cancels_enoent;
-        std::cout << "depth=" << depth << " cancel_delay_us=" << cancel_delay_us
+        std::cout << "async=" << (force_async ? 1 : 0) << " depth=" << depth
+                  << " cancel_delay_us=" << cancel_delay_us
                   << " cancels=" << total_c
                   << " ok=" << cancels_ok
                   << " ealready=" << cancels_ealready

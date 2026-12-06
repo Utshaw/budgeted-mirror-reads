@@ -172,6 +172,7 @@ struct WorkloadConfig {
     unsigned burst_ms = 500;
     unsigned burst_period_ms = 2000;
     unsigned write_pct = 0;
+    unsigned warmup_reads = 0;
     bool verify_payload = true;
     bool allow_raw_write = false;
     std::string trace_path;
@@ -552,7 +553,46 @@ public:
     }
     ~Run() { io_uring_queue_exit(&ring); }
 
+    void warmup() {
+        if (cfg.warmup_reads == 0) return;
+        std::mt19937_64 wrng(seed ^ 0x517cc1b727220a95ULL);
+        std::uniform_int_distribution<uint64_t> pick(0, blocks - 1);
+        std::vector<std::unique_ptr<Replica>> slots;
+        const unsigned inflight_max = std::min(cfg.warmup_reads, std::max(4U, 2 * depth));
+        unsigned submitted = 0, completed = 0;
+        while (completed < cfg.warmup_reads && !stop_requested) {
+            while (submitted < cfg.warmup_reads && slots.size() < inflight_max) {
+                auto* sqe = io_uring_get_sqe(&ring);
+                if (!sqe) break;
+                auto slot = std::make_unique<Replica>();
+                const unsigned disk = submitted % 2;
+                const uint64_t blk = pick(wrng);
+                io_uring_prep_read(sqe, files[disk], slot->data.data(), block_size,
+                                   static_cast<off_t>(blk * block_size));
+                io_uring_sqe_set_data(sqe, &slot->cqe_tag);
+                slots.push_back(std::move(slot));
+                ++submitted;
+            }
+            submit_queued_reads();
+            io_uring_cqe* cqe = nullptr;
+            const int r = io_uring_wait_cqe(&ring, &cqe);
+            if (r == -EINTR) continue;
+            check(r, "warmup io_uring_wait_cqe");
+            auto* tag = static_cast<CqeTag*>(io_uring_cqe_get_data(cqe));
+            io_uring_cqe_seen(&ring, cqe);
+            for (auto& entry : slots) {
+                if (entry.get() == tag->replica) {
+                    if (&entry != &slots.back()) entry = std::move(slots.back());
+                    slots.pop_back();
+                    break;
+                }
+            }
+            ++completed;
+        }
+    }
+
     void execute() {
+        warmup();
         origin = Clock::now();
         const auto origin_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
             origin.time_since_epoch()).count();
@@ -634,6 +674,7 @@ void usage() {
         << "  --burst-ms MS             Burst duration in ms per period (default 500)\n"
         << "  --burst-period-ms MS      Burst cycle period in ms (default 2000)\n"
         << "  --write-pct PCT           Percentage [0,100] of mirrored writes (default 0)\n"
+        << "  --warmup-reads N          Random reads across both disks before clock start (default 0)\n"
         << "  --trace PATH              External CSV trace: start_ns,is_write,offset_bytes\n"
         << "  --no-verify               Skip deterministic block-pattern payload check\n"
         << "  --allow-raw-write         Allow write_pct > 0 on block devices\n";
@@ -701,6 +742,8 @@ int main(int argc, char** argv) {
                 wcfg.burst_period_ms = parse_int<unsigned>(need_val(idx, "--burst-period-ms"), 1, 600000, "--burst-period-ms");
             else if (flag == "--write-pct")
                 wcfg.write_pct = parse_int<unsigned>(need_val(idx, "--write-pct"), 0, 100, "--write-pct");
+            else if (flag == "--warmup-reads")
+                wcfg.warmup_reads = parse_int<unsigned>(need_val(idx, "--warmup-reads"), 0, 100000, "--warmup-reads");
             else if (flag == "--trace")
                 wcfg.trace_path = need_val(idx, "--trace");
             else

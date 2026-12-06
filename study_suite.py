@@ -1,40 +1,31 @@
 #!/usr/bin/env python3
 """Conference study orchestrator (Phases 1-3):
-Supports steady-state (with SingleR, rate-cap, adaptive, drain, early, cancel),
-overload sweeps, Poisson/burst arrivals, correlated stall-burst recovery,
-mixed 70/30 R/W, trace replay, and full resumability."""
+Supports capacity-probe (Gate A), steady-state (with SingleR, rate-cap, adaptive,
+drain, early, cancel), overload sweeps, Poisson/burst arrivals, correlated
+stall-burst recovery, mixed 70/30 R/W, trace replay, and full resumability."""
 import argparse
+from collections import defaultdict
 from contextlib import ExitStack
 import csv
 import hashlib
 import json
-import math
 import mmap
 import os
 from pathlib import Path
 import random
 import shutil
 import signal
+from statistics import median
 import subprocess
 import threading
 import time
 
 from solve_singler import load_samples_us, solve_singler
-from tools import BLOCK, read_rows, require, run, summarize
+from tools import BLOCK, percentile, read_rows, require, run, summarize
 
 
 def shell(*args):
     return subprocess.check_output(args, text=True).strip()
-
-
-def storage(path):
-    source = shell("findmnt", "-n", "-o", "SOURCE", "--target", str(path))
-    parent = shell("lsblk", "-n", "-d", "-o", "PKNAME", source)
-    if not parent:
-        parent = Path(source).name
-    drive = shell("lsblk", "-d", "-n", "-o", "TYPE,ROTA,MODEL,TRAN", f"/dev/{parent}")
-    return {"source": source, "parent": parent, "drive": drive,
-            "filesystem": shell("findmnt", "-n", "-o", "FSTYPE", "--target", str(path))}
 
 
 class TimedNoise:
@@ -57,7 +48,7 @@ class TimedNoise:
     def work(self, index):
         record = self.records[index]
         try:
-            fd = os.open(self.path, os.O_RDONLY | os.O_DIRECT)
+            fd = os.open(self.path, os.O_RDONLY | O_DIRECT)
             try:
                 blocks = os.fstat(fd).st_size // BLOCK
                 rng = random.Random(self.seed + index)
@@ -85,8 +76,7 @@ class TimedNoise:
             time.sleep(max(0.0, (target - time.monotonic_ns()) / 1e9))
         self.start_gate.set()
         if self.stop_after_s is not None:
-            remaining = max(0.0, self.stop_after_s)
-            self._stop_timer = threading.Timer(remaining, self.stop.set)
+            self._stop_timer = threading.Timer(max(0.0, self.stop_after_s), self.stop.set)
             self._stop_timer.daemon = True
             self._stop_timer.start()
 
@@ -117,9 +107,12 @@ def measured_case(args, prefix, cfg, count, rate, scenario):
     cap = cfg["permits"]
     thresh = cfg["threshold"]
     extra_args = list(cfg.get("extra_args", []))
+    if args.warmup_reads and "--warmup-reads" not in extra_args:
+        extra_args += ["--warmup-reads", str(args.warmup_reads)]
 
     noises = []
     origin = None
+    output = ""
     with ExitStack() as stack:
         noise_depth = cfg.get("noise_depth", args.noise_depth)
         if scenario in ("a", "both"):
@@ -132,7 +125,6 @@ def measured_case(args, prefix, cfg, count, rate, scenario):
                 args.noise_b, noise_depth, args.seed + 2000,
                 delay_start_s=args.seconds * 0.5)))
         elif scenario == "stall-burst":
-            # Quiet [0..0.3T], heavy burst [0.3T..0.6T], recovery [0.6T..1.0T]
             win = args.seconds * 0.30
             burst_d = max(noise_depth, 4)
             noises.append(stack.enter_context(TimedNoise(
@@ -157,7 +149,7 @@ def measured_case(args, prefix, cfg, count, rate, scenario):
                         t = threading.Thread(target=n.activate, args=(origin,), daemon=True)
                         t.start()
                         activators.append(t)
-                output, _ = proc.communicate(timeout=max(120, int(args.seconds * 15)))
+                output, _ = proc.communicate(timeout=max(120, int(args.seconds * 20)))
                 for t in activators:
                     t.join(timeout=5)
                 require(proc.returncode == 0, f"engine exit {proc.returncode}: {output}")
@@ -169,10 +161,9 @@ def measured_case(args, prefix, cfg, count, rate, scenario):
     for n in noises:
         n.check()
     stats_line = ""
-    if "output" in locals():
-        for ln in output.splitlines():
-            if ln.startswith("Policy stats: "):
-                stats_line = ln[len("Policy stats: "):]
+    for ln in output.splitlines():
+        if ln.startswith("Policy stats: "):
+            stats_line = ln[len("Policy stats: "):]
 
     summary = summarize(prefix)
     Path(f"{prefix}-environment.json").write_text(json.dumps({
@@ -202,37 +193,42 @@ def write_csv(path, rows):
         w.writerows(rows)
 
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    for path in ("a", "b", "noise_a", "noise_b", "output"):
-        p.add_argument(path, type=Path)
-    p.add_argument("--binary", type=Path, default=Path("./mirror"))
-    p.add_argument("--suite", choices=("steady", "overload", "burst", "stall-recovery", "rw70", "cancel"),
-                   required=True)
-    p.add_argument("--seconds", type=float, default=30.0)
-    p.add_argument("--repeats", type=int, default=10)
-    p.add_argument("--depth", type=int, default=16)
-    p.add_argument("--noise-depth", type=int, default=2)
-    p.add_argument("--seed", type=int, default=720)
-    p.add_argument("--base-rate", type=int, default=240, help="Moderate rate (reads/s) reference")
-    p.add_argument("--p90-us", type=int, default=9566, help="Idle/moderate p90 calibration in us")
-    p.add_argument("--rates", type=int, nargs="+", default=None, help="Explicit offered rates")
-    p.add_argument("--resume", action="store_true")
-    p.add_argument("--dry-run", action="store_true")
-    args = p.parse_args()
+def print_summary_table(rows):
+    grouped = defaultdict(list)
+    for r in rows:
+        grouped[(r["scenario"], int(r["rate"]), r["label"])].append(r)
+    print("\n=== SUITE SUMMARY (medians across repeats) ===")
+    print(f"{'Scenario':<12} {'Rate':>5} {'Policy':<16} {'p99(ms)':>8} {'p999(ms)':>9} "
+          f"{'Goodput':>8} {'Rep/Suc':>8} {'PeakL':>6} {'L_p99':>6}")
+    for (scen, rate, label), grp in sorted(grouped.items()):
+        p99 = median(float(x["p99_us"]) for x in grp) / 1000.0
+        p999 = median(float(x["p999_us"]) for x in grp) / 1000.0
+        gp = median(float(x["useful_reads_per_sec"]) for x in grp)
+        rps = median(float(x["replicas_per_success"]) for x in grp)
+        pk = max(int(x["peak_outstanding_losers"]) for x in grp)
+        lp99 = median(float(x["losers_p99"]) for x in grp)
+        print(f"{scen:<12} {rate:>5} {label:<16} {p99:>8.2f} {p999:>9.2f} "
+              f"{gp:>8.1f} {rps:>8.3f} {pk:>6} {lp99:>6.1f}")
 
+
+def suite_plan(args):
     p90 = args.p90_us
-    high_delta = round(p90 * 1.67)  # ~16 ms
-    max_delta = round(p90 * 2.30)   # ~22 ms
+    high_delta = round(p90 * 1.67)
+    max_delta = round(p90 * 2.30)
 
-    # Calibration samples (optional) to derive SingleR baselines when steady calibration CSV exists
-    singler_cfgs = [
-        make_cfg("singler-b15", "single-r", max(1000, round(p90 * 1.3)), 0, 0, ["--hedge-prob", "0.50"]),
-        make_cfg("singler-b30", "single-r", p90, 0, 0, ["--hedge-prob", "0.60"]),
-    ]
-    cal_dir = args.output / "singler-cal"
-
-    if args.suite == "steady":
+    if args.suite == "capacity-probe":
+        rates = args.rates or [round(args.base_rate * f) for f in (0.60, 0.90, 1.15)]
+        scenarios = ["none", "a"]
+        configs = [
+            make_cfg("lb", "less-busy"),
+            make_cfg("fix-p90", "fixed", p90),
+            make_cfg("fix-16ms", "fixed", high_delta),
+            make_cfg("bud-2-1", "budget", p90, 2, 1),
+            make_cfg("bud-4-4", "budget", round(p90 * 1.3), 4, 4),
+            make_cfg("early-4-0", "budget-early", p90, 4, 0),
+            make_cfg("ratecap-20", "rate-cap", p90, 0, 0, ["--extra-load", "0.20", "--rate-cap-burst", "10"]),
+        ]
+    elif args.suite == "steady":
         rates = args.rates or [round(args.base_rate * 0.5), args.base_rate]
         scenarios = ["none", "a", "both"]
         configs = [
@@ -250,7 +246,6 @@ def main():
             make_cfg("adapt-bud-4-4", "adaptive-budget", p90, 4, 4, ["--adapt-quantile", "0.90", "--adapt-mult", "1.3"]),
         ]
     elif args.suite == "overload":
-        # Sweep offered load toward 105% capacity (rates supplied by caller after capacity probe)
         rates = args.rates or [140, 220, 280, 340, 400]
         scenarios = ["none", "a"]
         configs = [
@@ -302,7 +297,7 @@ def main():
             make_cfg("ratecap-20-rw", "rate-cap", p90, 0, 0,
                      extra_args=rw_args + ["--extra-load", "0.20", "--rate-cap-burst", "10"]),
         ]
-    else:  # cancel ablation
+    else:  # cancel
         rates = args.rates or [round(args.base_rate * 0.5), args.base_rate]
         scenarios = ["a", "both"]
         configs = [
@@ -311,7 +306,35 @@ def main():
             make_cfg("bud-nocancel", "budget", p90, 4, 4),
             make_cfg("bud-cancel", "budget-cancel", p90, 4, 4),
         ]
+    return rates, scenarios, configs
 
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    for path in ("a", "b", "noise_a", "noise_b", "output"):
+        p.add_argument(path, type=Path)
+    p.add_argument("--binary", type=Path, default=Path("./mirror"))
+    p.add_argument("--suite", choices=("capacity-probe", "steady", "overload", "burst",
+                                       "stall-recovery", "rw70", "cancel"), required=True)
+    p.add_argument("--seconds", type=float, default=None)
+    p.add_argument("--repeats", type=int, default=None)
+    p.add_argument("--depth", type=int, default=16)
+    p.add_argument("--noise-depth", type=int, default=2)
+    p.add_argument("--warmup-reads", type=int, default=128)
+    p.add_argument("--seed", type=int, default=720)
+    p.add_argument("--base-rate", type=int, default=350, help="Estimated capacity or moderate rate reference")
+    p.add_argument("--p90-us", type=int, default=9566, help="Calibrated p90 delay in us")
+    p.add_argument("--rates", type=int, nargs="+", default=None, help="Explicit offered rates")
+    p.add_argument("--resume", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    args = p.parse_args()
+
+    if args.seconds is None:
+        args.seconds = 8.0 if args.suite == "capacity-probe" else 30.0
+    if args.repeats is None:
+        args.repeats = 2 if args.suite == "capacity-probe" else 10
+
+    rates, scenarios, configs = suite_plan(args)
     planned = len(rates) * len(scenarios) * len(configs) * args.repeats
     est_min = planned * (args.seconds + 0.6) / 60.0
     print(f"Suite={args.suite}: {planned} runs ({args.seconds}s x {args.repeats}, "
@@ -321,11 +344,37 @@ def main():
         return
 
     args.output.mkdir(parents=True, exist_ok=args.resume)
+    cal_dir = args.output / "calibration"
+    cal_dir.mkdir(exist_ok=True)
     runs_dir = args.output / "runs"
     runs_dir.mkdir(exist_ok=True)
-    if args.suite == "steady":
-        # Derive empirical SingleR operating points from an independent less-busy run
-        cal_dir.mkdir(exist_ok=True)
+
+    if args.suite == "capacity-probe":
+        cap_stats = {}
+        for m in ("disk-a", "disk-b", "less-busy"):
+            pre = cal_dir / f"cap-{m}"
+            res, _ = measured_case(args, pre, make_cfg(f"cap-{m}", m), 1500, 0, "none")
+            cap_stats[m] = res["useful_reads_per_sec"]
+        cmax = round(cap_stats["less-busy"])
+        p90_pre = cal_dir / "cap-paced-mod"
+        mod_r = max(20, round(cmax * 0.60))
+        measured_case(args, p90_pre, make_cfg("cap-paced-mod", "less-busy"), round(mod_r * 6), mod_r, "none")
+        emp_p90 = round(percentile(load_samples_us([Path(f"{p90_pre}-logical.csv")]), 0.90))
+        print(f"CALIBRATED_DEPTH_{args.depth}: disk_a={cap_stats['disk-a']:.1f}, "
+              f"disk_b={cap_stats['disk-b']:.1f}, combined_lb={cmax} IOPS, emp_p90={emp_p90}us",
+              flush=True)
+        if args.rates is None:
+            rates = [max(20, round(cmax * f)) for f in (0.55, 0.85, 1.05)]
+        configs = [
+            make_cfg("lb", "less-busy"),
+            make_cfg("fix-p90", "fixed", emp_p90),
+            make_cfg("fix-16ms", "fixed", round(emp_p90 * 1.7)),
+            make_cfg("bud-2-1", "budget", emp_p90, 2, 1),
+            make_cfg("bud-4-4", "budget", round(emp_p90 * 1.3), 4, 4),
+            make_cfg("early-4-0", "budget-early", emp_p90, 4, 0),
+            make_cfg("ratecap-20", "rate-cap", emp_p90, 0, 0, ["--extra-load", "0.20", "--rate-cap-burst", "10"]),
+        ]
+    elif args.suite == "steady":
         cal_prefix = cal_dir / "cal-lb"
         if not Path(f"{cal_prefix}-logical.csv").is_file():
             measured_case(args, cal_prefix, make_cfg("cal-lb", "less-busy"),
@@ -365,7 +414,7 @@ def main():
                     t_hash = hashlib.sha256(
                         repr([(r["start_ns"], r.get("is_write", 0), r["offset"]) for r in logical]).encode()
                     ).hexdigest()
-                    key_trace = (rate, cfg.get("mode", "").endswith("rw") or "--write-pct" in cfg.get("extra_args", []))
+                    key_trace = (rate, "--write-pct" in cfg.get("extra_args", []))
                     require(traces.setdefault(key_trace, t_hash) == t_hash, f"trace mismatch: {case}")
                     rows.append({
                         "case": case, "suite": args.suite, "label": cfg["name"],
@@ -375,6 +424,8 @@ def main():
                         "trace_sha256": t_hash, **metrics,
                     })
                     write_csv(args.output / "summary.csv", rows)
+
+    print_summary_table(rows)
 
 
 if __name__ == "__main__":

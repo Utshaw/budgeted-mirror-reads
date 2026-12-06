@@ -258,6 +258,7 @@ def smoke(binary):
                 extra = ["--extra-load", "0.25", "--rate-cap-burst", "4"]
             elif mode in ("adaptive", "adaptive-budget"):
                 extra = ["--adapt-quantile", "0.90", "--adapt-mult", "1.0", "--adapt-window", "32"]
+            extra += ["--warmup-reads", "16"]
             finished(run(binary, a, b, prefix, mode, 256, 8, 0, 1, 0, 720, extra_args=extra))
             result = summarize(prefix)
             rows = read_rows(Path(f"{prefix}-logical.csv"))
