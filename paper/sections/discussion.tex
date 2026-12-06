@@ -1,0 +1,8 @@
+\section{Discussion and Limitations}
+\label{sec:discussion}
+
+\textbf{Scope and hardware validity.} Measurements cover one pair of 1~TB SATA HDDs sharing a controller, \texttt{ntfs3}, and 512~MiB files (narrowing full-disk seek span) with drive firmware caches enabled (accounting for depth-1 cache drops after repeat~0 and intermittent $\sim$49~ms background spikes on 240-None). Testing \texttt{ext4}/raw partitions across full disk spans and SSD/NVMe arrays remains important external validation.
+
+\textbf{Additional baselines and adaptive control.} Two further baselines—in-flight \texttt{io\_uring\_prep\_cancel} cancellation and a stateless percentage rate cap—are left for future work. Likewise, adapting $T$ or $\Delta$ online based on persistent dual-queue depth (avoiding manual threshold selection across asymmetric vs.\ dual-busy regimes) is an immediate next step.
+
+\textbf{NVMe SSDs.} On NVMe devices with microsecond stalls and deep parallel flash channels, much smaller $\Delta$ and larger $P$ would be needed, or explicit fast-rejection contracts~\cite{hao2017mittos,li2021ioda} may outperform delayed hedging.

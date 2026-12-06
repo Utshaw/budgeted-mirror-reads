@@ -1,0 +1,99 @@
+\section{Evaluation}
+\label{sec:evaluation}
+
+\ifanonymous
+All reported measurements come from one unified 10~s $\times$ 5 native Linux run (medians across 5 repetitions; brackets denote min--max).
+\else
+All measurements come from a single unified 10~s $\times$ 5 benchmark suite recorded in our repository\footnote{\url{https://github.com/Utshaw/budgeted-mirror-reads}} at commit \texttt{116c55f} (medians across 5 repetitions).
+\fi
+
+\subsection{Platform}
+\label{sec:platform}
+Experiments ran on Ubuntu~24.04.5~LTS (Linux kernel~7.0.0-44-generic, x86-64) on an Intel Core~i7-9700 (8~logical CPUs), compiled with GCC~13.3 (\texttt{-O2}) and \texttt{liburing}~2.5. Drives~A and~B are identical 1~TB SATA HDDs (\texttt{WDC WD10EZEX-75WN4A0}, \texttt{/dev/sda2} and \texttt{/dev/sdb2}) mounted as \texttt{ntfs3} on ATA ports~3 and~4 of a shared SATA controller (\texttt{0000:00:17.0}) using \texttt{mq-deadline} (queue depth~32). Each drive holds one verified 512~MiB replica file and one distinct 512~MiB interference file, with device caches enabled.
+
+\subsection{Unified Workload, Calibration, and Matrix}
+\label{sec:workload}
+Single-drive depth-1 calibration over 5 repetitions yielded median p99 latencies of \CalDriveAPnn{}~ms (\CalDriveARate{}~reads/s mean) on Drive~A and \CalDriveBPnn{}~ms (\CalDriveBRate{}~reads/s) on Drive~B. These locked offered rates at \RateLow{}~reads/s (light, 35\% of combined capacity, 1,200~requests/run) and \RateHigh{}~reads/s (moderate, 70\%, 2,400~requests/run) across 10~s traces with seed~720. An independent paced \texttt{less-busy} trace selected $\Delta$ quantiles $p_{75}{=}8.007$, $p_{90}{=}9.566$, and $p_{95}{=}10.207$~ms.
+
+We executed all policies together in one rotated matrix (32~configurations $\times$ 9~conditions $\times$ 5~repeats = \TotalRuns{} runs) at identical per-rate arrival hashes:
+\begin{itemize}
+    \item \textbf{Baselines \& $\Delta$ sweep:} \texttt{round-robin}, \texttt{less-busy}, and \texttt{fixed} across $\Delta \in \{p_{75}, p_{90}, p_{95}, 12.5, 16.0, 22.0\text{ ms}\}$.
+    \item \textbf{Budget grid \& $\Delta$ sweep:} $P \in \{1,2,4\} \times T \in \{1,2,4,0\}$ at $\Delta{=}p_{90}$, plus $(P{=}2,T{=}1)$ and $(P{=}4,T{=}4)$ across $\Delta \in \{p_{75}, p_{95}, 12.5\text{ ms}\}$.
+    \item \textbf{Early release:} \texttt{budget-early} across $P \in \{1,2,4\} \times T \in \{1,0\}$ at $\Delta{=}p_{90}$.
+\end{itemize}
+Steady interference uses two background \texttt{O\_DIRECT} \texttt{preadv} workers per affected disk after a 200~ms warmup; the transition condition at \RateHigh{}~reads/s starts with Drive~A busy and activates Drive~B's workers at \TransMinS{}--\TransMaxS{}~s.
+
+\subsection{Baseline Results Across 10~s $\times$ 5 Runs (RQ1)}
+\label{sec:results-baselines}
+Fig.~\ref{fig:norm-bars} compares the core policies at $\Delta{=}p_{90}$ with 5-repeat min--max error bars, and Table~\ref{tab:summary} highlights key operating points alongside $\Delta$-tuned settings.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig3_normalized_bars.pdf}
+    \caption{\textbf{Normalized p99 latency and replica I/O across all eight steady-state conditions (10~s $\times$ 5).} Left: p99 normalized to less-busy-first ($1.0$); \texttt{*} marks a single cold-start repeat-0 spike (363.78~ms, 17.4$\times$) on 120-None round-robin capped at $4.35\times$. Right: replica reads per logical success. Error bars show 5-repeat min--max.}
+    \label{fig:norm-bars}
+\end{figure*}
+
+\begin{table}[t]
+\centering
+\caption{Selected Median Operating Points (10~s $\times$ 5 Repetitions)}
+\label{tab:summary}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}llrrr@{}}
+\toprule
+Rate, Interf. & Policy ($P, T, \Delta$) & p99 (ms) & Rep./Suc. & Max L \\
+\midrule
+\input{generated_table1}
+\end{tabular}
+\end{table}
+
+\textbf{Light load (\RateLow{}~reads/s).} Under single-drive interference, $P{=}2, T{=}1$ at $p_{90}$ cuts median p99 relative to less-busy-first by \RedLightA\% on Drive~A (35.49 to 24.91~ms, 1.137$\times$ replicas) and \RedLightB\% on Drive~B (35.78 to 23.04~ms, 1.136$\times$), cutting duplicate overhead by more than half versus $p_{90}$ fixed-delay (1.297--1.307$\times$). Under 120-Both, $p_{90}$ fixed-delay drops p99 to 33.46~ms at 1.604$\times$, whereas $P{=}2, T{=}1$ achieves 42.92~ms at 1.166$\times$. Note that 120-None round-robin shows one cold repeat-0 outlier (363.78~ms across initial arrivals) while maintaining a 10.69~ms median.
+
+\textbf{Moderate load (\RateHigh{}~reads/s).} Without interference (240-None), three of five less-busy repeats hold $\sim$12.2--12.6~ms while two hit periodic $\sim$48--50~ms HDD stalls (range 12.16--49.59~ms); unthrottled $p_{90}$ hedging adds 34.3\% extra I/O (26.16~ms median) while $T{=}1$ limits amplification to 1.050$\times$ (though hitting the same intermittent repeats). Under 240-Both, $p_{90}$ fixed-delay cuts p99 by \RedModBothFix\% (39.76 vs.\ 60.02~ms) at 1.605$\times$ replicas, whereas $T{=}1$ remains at 57.00--59.04~ms (1.047--1.049$\times$).
+
+\subsection{Why $T{=}1$ Starves Under Saturation (RQ1, RQ2)}
+\label{sec:analysis}
+Fig.~\ref{fig:breakdown} replays per-replica logs to classify requests still pending at $\Delta{=}9.566$~ms into issued hedges, permit denials ($P$), and threshold denials ($T$). Under 120-A, $P{=}2, T{=}1$ issues 164 hedges (200 denied by $T$, 0 by $P$) with a 55.8\% hedge win rate and max 2 losers, versus 368 hedges (27.7\% win rate, max 4 losers) for fixed-delay. Under 240-AB, the alternate drive nearly always holds a foreground read: $T{=}1$ denies 1,085--1,354 eligible hedges by threshold ($0$ permit denials for $P{=}2,4$), starving recovery to 112--117 duplicates, whereas fixed-delay issues 1,453 hedges (38.3\% win rate) at the cost of up to 9 concurrent unfinished losers.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig4_hedge_breakdown.pdf}
+    \caption{\textbf{Hedge replay breakdown explaining $T{=}1$ saturation starvation (10~s $\times$ 5).} Left: eligible slow reads at $\Delta{=}p_{90}$ split into issued hedges, permit denials ($P$), and threshold denials ($T$). Middle: hedge win rate. Right: max peak unfinished losers across 5 repeats.}
+    \label{fig:breakdown}
+\end{figure*}
+
+\subsection{Sensitivity ($\Delta$, $P \times T$) and Early-Release Ablation (RQ2)}
+\label{sec:sensitivity}
+\textbf{Transition dynamics.} Fig.~\ref{fig:transition-ts} tracks 1~s windowed p95 latency across the 5.00~s transition at 240~reads/s. During Phase~1 (Drive~A busy), $P{=}2, T{=}1$ and $P{=}4, T{=}4$ match fixed-delay ($\sim$20~ms p95). Once Drive~B activates, $T{=}1$ collapses onto less-busy-first (57.9--60.4~ms Phase-2 p99), while relaxing to $P{=}4, T{=}4$ recovers Phase-2 p99 to 44.75~ms (1.522$\times$, max 4 losers vs.\ 8 for fixed $p_{90}$ at 39.79~ms).
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig5_transition_timeseries.pdf}
+    \caption{\textbf{Latency across the 5.00~s transition at \RateHigh{}~reads/s (10~s $\times$ 5).} Median and min--max bands of 1~s windowed p95 latency ($\approx$240~reqs/bin).}
+    \label{fig:transition-ts}
+\end{figure}
+
+\textbf{Equal-cost Pareto comparison vs.\ $\Delta$ tuning.} Fig.~\ref{fig:pareto} plots median p99 against replica reads per success across our full $\Delta \in \{8.007, 9.566, 10.207, 12.5, 16.0, 22.0\}$~ms sweep. On 120-A, raising fixed-delay $\Delta$ to 16.0~ms yields 24.31~ms at 1.112$\times$ (matching 120-B's 24.58~ms at 1.107$\times$), landing directly alongside $P{=}2, T{=}1$ at $p_{90}$ (24.91~ms at 1.137$\times$). Under dual-drive interference (120-Both and 240-Both) and 240-A, \emph{increasing $\Delta$ in fixed-delay strictly dominates $p_{90}$-gated budgeting at equal replica cost}: at $\sim$1.19$\times$ replicas on 240-Both, $\Delta{=}22.0$~ms achieves 43.22~ms versus 50.11~ms for $P{=}1, T{=}4$, and at $\sim$1.14$\times$ on 240-A, $\Delta{=}16.0$~ms reaches 28.04~ms versus 34.06~ms for $P{=}2, T{=}1$ (1.090$\times$). Waiting longer selectively filters routine 6--15~ms seeks after observing actual stalls, whereas early-$p_{90}$ triggers ration reads unselectively. Pairing $\Delta{=}12.5$~ms with $P{=}4, T{=}4$ tracks fixed-delay's Pareto frontier (22.45~ms at 1.178$\times$ on 120-A; 43.69~ms at 1.417$\times$ on 240-Both) while capping max losers at 3--4 instead of 7--9.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig6_pareto_delta.pdf}
+    \caption{\textbf{Equal-cost Pareto frontiers across swept $\Delta$, $P$, and $T$ (10~s $\times$ 5).} Lower-left is better. Labels denote fixed-delay $\Delta$ (ms or quantile). Increasing fixed-delay $\Delta$ (16--22~ms) matches light single-drive budgeting and outperforms $p_{90}$-gated $(P,T)$ under dual-drive contention, while $(P{=}4, T{=}4, 12.5\text{ ms})$ tracks the frontier with strictly bounded losers ($\le 4$).}
+    \label{fig:pareto}
+\end{figure*}
+
+\textbf{Full $P \times T$ interaction and early-release ablation.} Fig.~\ref{fig:pt-early} (left) presents the complete $3 \times 4$ $(P, T)$ grid on 240-Both at $p_{90}$. Raising $T$ from 1 to 2 and 4 relieves dual-drive starvation monotonically across all $P$ ($P{=}4$: 58.1 $\to$ 51.2 $\to$ 41.7~ms), confirming $T$ governs access to dual-busy disks while $P$ bounds concurrent losers cleanly at 1, 2, and 4.
+
+Fig.~\ref{fig:pt-early} (right) compares permit-until-drain against \texttt{budget-early} across p99, replicas, and max peak losers ($L$). Far from merely violating an architectural bound, early release destabilizes \emph{duplicate control}: under $T{=}0$ on 240-Both, $P{=}1$ jumps from 1.20$\times$ to 1.41$\times$ replicas and $P{=}2$ (39.1~ms at 1.57$\times$, $L{=}9$) collapses onto unthrottled fixed-delay (39.8~ms at 1.61$\times$, $L{=}9$). In transition Phase~2, early release ($P{=}4, T{=}0$) reaches $L{=}$\EarlyTrMaxLos{} residual losers (vs.\ $4$ for drain) while achieving no Pareto improvement over holding permits until drain (e.g., 240-Both: 45.15~ms at 1.412$\times$ vs.\ 45.91~ms at 1.359$\times$ for $P{=}2$ drain). Even under $T{=}1$, early release breaks permit bounds ($L{=}2$--$3$ at $P{=}1$) with statistically indistinguishable p99.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig7_pt_early.pdf}
+    \caption{\textbf{Full $P \times T$ interaction and permit-release ablation on 240-Both (10~s $\times$ 5).} Left: median p99, replicas/success, and max unfinished losers ($L$) across all 12 $(P,T)$ cells at $\Delta{=}p_{90}$. Right: p99 vs.\ replicas comparing permit-until-drain against early release; early release yields no Pareto advantage while inflating replica usage and spiking peak losers ($L{=}6$--$9$, up to \EarlyTrMaxLos{} in transition).}
+    \label{fig:pt-early}
+\end{figure*}
+
+\subsection{Correctness and Accounting}
+\label{sec:accounting}
+Across all \TotalRuns{} runs in the unified suite, the engine completed \TotalLogicalReads{} logical reads and \TotalReplicaReads{} replica reads (\TotalReplicaBytes{}~bytes) with zero failed logical reads and zero invalid replica payloads. Log validation confirms every run enforced the 32-read physical cap and its active permit limit (for both \texttt{budget} and \texttt{budget-early}), drained all requests to zero outstanding reads and zero held permits at exit, and strictly bounded peak residual losers to $\le P$ under permit-until-drain.

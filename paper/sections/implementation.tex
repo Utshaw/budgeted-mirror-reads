@@ -1,0 +1,26 @@
+\section{Implementation}
+\label{sec:implementation}
+
+The prototype (\texttt{mirror.cpp} and \texttt{policies/}) uses Linux \texttt{io\_uring}~\cite{axboe2019io_uring} and \texttt{O\_DIRECT} 4~KiB reads across two identical 512~MiB files.
+
+\textbf{Buffer ownership.} Each replica submission owns an inline 4~KiB aligned buffer that remains untouched until its completion queue entry (CQE) is reaped, ensuring in-flight losers never corrupt freed memory. Each completion validates the payload against the deterministic block-index byte pattern; the first valid replica finishes the logical request.
+
+\textbf{Event loop and permit tracking.} A single-threaded event loop schedules paced arrivals, timer wakeups, and CQE reaping, measuring latency from scheduled arrival to logical completion under a 32-read physical cap. Requests carry both an audit \texttt{permit} bit and an active \texttt{permit\_active} flag so \texttt{budget} frees permits only when pending hits zero, while \texttt{budget-early} frees them at logical completion (Fig.~\ref{fig:algo}).
+
+\begin{figure}[t]
+\centering
+\fbox{\begin{minipage}{0.95\columnwidth}
+\footnotesize
+\textbf{On hedge timer due} for pending request $r$ (attempts $= 1$):\\
+1:\ \textbf{if} \texttt{io\_uring\_peek\_cqe()} finds a ready completion \textbf{then} reap first\\
+2:\ $alt \gets 1 - r.\text{primary\_disk}$\\
+3:\ \textbf{if} $\text{permits} < P$ \textbf{and} ($T = 0$ \textbf{or} $\text{outstanding}[alt] < T$) \textbf{then}\\
+4:\ \quad $\text{permits} \gets \text{permits} + 1$; mark $r.\text{permit\_active}$; submit on $alt$\\[2pt]
+\textbf{On CQE completion} for replica of request $r$:\\
+5:\ decrement $r.\text{pending}$ and $\text{outstanding}[\text{disk}]$\\
+6:\ \textbf{if} valid \textbf{and} $r$ not yet complete \textbf{then} return answer; \textbf{if} \texttt{early} free permit\\
+7:\ \textbf{if} $r.\text{pending} = 0$ \textbf{and} $r.\text{permit\_active}$ \textbf{then} free permit
+\end{minipage}}
+\caption{\textbf{Budgeted hedge gating and permit release.} Checking ready CQEs avoids racing with a completed primary; \texttt{budget} releases permits on line~7, whereas \texttt{budget-early} releases at line~6.}
+\label{fig:algo}
+\end{figure}

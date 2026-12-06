@@ -1,0 +1,4 @@
+\section{Conclusion}
+\label{sec:conclusion}
+
+Through a unified \TotalRuns{}-run 10~s $\times$ 5 native Linux evaluation on mirrored HDDs, we found that simple $\Delta$ tuning outperforms static $p_{90}$ concurrency and queue-threshold budgeting on the equal-cost Pareto frontier. While $P{=}2, T{=}1$ at $p_{90}$ cuts single-drive p99 by \RedLightA\%--\RedLightB\% at 1.136--1.137$\times$ replicas, raising fixed-delay $\Delta$ to 16--22~ms matches light single-drive efficiency (24.31~ms at 1.112$\times$) and dominates under dual-drive contention (43.22~ms at 1.192$\times$ vs.\ 50.11~ms for $P{=}1, T{=}4$). Relaxing $T$ from 1 to 4 eliminates threshold starvation, and pairing moderate $\Delta{=}12.5$~ms with $(P{=}4, T{=}4)$ tracks the Pareto frontier while strictly capping residual losers via permit-until-drain—whereas early permit release surrenders duplicate-rate control and spikes unfinished losers up to \EarlyTrMaxLos{} without improving tail latency.

@@ -1,0 +1,23 @@
+\section{Related Work}
+\label{sec:related}
+
+Table~\ref{tab:related} compares budgeted mirrored hedging with disk routing, distributed cloning, and modern tail-tolerance layers. Classic RAID-1 schedulers~\cite{patterson1988raid,bitton1988disk,thomasian2005performance,thomasian2008reliability,linux_md_raid1} select a drive at dispatch time and cannot rescue post-dispatch contention stalls. Hedged and tied requests~\cite{dean2013tail}, Dolly~\cite{ananthanarayanan2013effective}, Vulimiri et al.~\cite{vulimiri2013low}, and C3~\cite{suresh2015c3} target multi-server clusters with cancellation or adaptive scoring, whereas two-HDD mirrors hit only two physical arms without hardware abort. Hao et al.~\cite{hao2016tail} documented disk tail spikes; MittOS~\cite{hao2017mittos}, LinnOS~\cite{hao2020linnos}, and IODA~\cite{li2021ioda} modify OS queues, neural predictors, or NVMe firmware, while our prototype operates purely from user-space \texttt{io\_uring}.
+
+\begin{table*}[t]
+\centering
+\caption{Comparison of Tail-Tolerance and Mirrored-Read Approaches}
+\label{tab:related}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lccccl@{}}
+\toprule
+Approach & Device Support & Bounds Dup. & Draining Losers & Eval.\ on HDDs & Key Insight \\
+\midrule
+Round-robin / Shortest-queue~\cite{bitton1988disk,thomasian2008reliability} & No & N/A & N/A & Yes & Dispatch routing; no post-submit recovery \\
+Hedged requests~\cite{dean2013tail} & No & No & Tied cancel & No & Backup after $\Delta$ masks slow tails \\
+C3~\cite{suresh2015c3} & No & N/A (no dup.) & No & No & Adaptive replica scoring and rate control \\
+MittOS / LinnOS / IODA~\cite{hao2017mittos,hao2020linnos,li2021ioda} & OS / NN / NVMe & N/A & No & Partial & Fast rejection or flash predictability contract \\
+\textbf{Ours (Budgeted / $\Delta$-tuned)} & \textbf{No} & \textbf{Yes ($P, T, \Delta$)} & \textbf{Yes ($\le P$)} & \textbf{Yes} & \textbf{Permit-until-drain + $\Delta$/threshold Pareto} \\
+\bottomrule
+\end{tabular}
+\end{table*}

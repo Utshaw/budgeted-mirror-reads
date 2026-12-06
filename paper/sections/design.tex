@@ -1,0 +1,24 @@
+\section{Design}
+\label{sec:design}
+
+Our prototype models a read-only mirrored storage layer with logical concurrency depth~8 and a shared foreground physical cap of 32 in-flight operations.
+
+\subsection{Read Policies}
+Five policies share an identical admission and verification path:
+\begin{itemize}
+    \item \textbf{Round-robin / Less-busy-first:} Dispatch-only baselines routing request $i$ to $i \bmod 2$ or the drive with fewer outstanding foreground reads (alternating on ties).
+    \item \textbf{Fixed-delay hedging:} Selects primary via less-busy-first and dispatches one unmetered hedge to the alternate drive if still pending after $\Delta$.
+    \item \textbf{Budget-limited (permit-until-drain):} Issues a hedge past $\Delta$ only if active permits $< P \in \{1,2,4\}$ and alternate outstanding reads $< T$ ($T \in \{1,2,4\}$, or $T{=}0$ to disable), holding each permit until both attempts drain.
+    \item \textbf{Budget-early (ablation):} Identical admission gate to \texttt{budget}, but releases the permit upon logical completion while the losing attempt remains in flight.
+\end{itemize}
+
+\subsection{Permit-Until-Drain Lifecycle}
+\label{sec:permit-until-drain}
+Because SATA HDD reads already dispatched to hardware are not cancelled upon logical completion, lingering \emph{loser} reads still consume queue slots. Holding each permit until the pending count reaches zero guarantees that at most $P$ hedged losers remain in flight beyond budget boundaries. Fig.~\ref{fig:lifecycle} traces logical request~25 from run \texttt{rate120-a-r0-budget-9566-2-1}: admitted at 208.452~ms to Drive~A (208.459~ms), its $\Delta{=}9.566$~ms timer expires at 218.018~ms while Request~26 occupies Drive~B ($alt{=}1 \ge T$). Once Request~26 completes at 220.709~ms, Hedge~B issues at 220.721~ms, wins at 223.690~ms, and holds the permit across the 7.794~ms cleanup gap until Drive~A drains at 231.483~ms.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=\linewidth]{figures/fig2_lifecycle.pdf}
+    \caption{\textbf{Permit-until-drain lifecycle for request~25.} Primary Drive~A, hedge Drive~B, and held permit in \texttt{rate120-a-r0-budget-9566-2-1}. Waiting past Request~26 enforces $alt{<}1$; the permit stays held across the 7.794~ms cleanup gap until Drive~A drains.}
+    \label{fig:lifecycle}
+\end{figure}

@@ -1,0 +1,71 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{booktabs}
+\usepackage{url}
+\setcounter{dbltopnumber}{3}
+\renewcommand{\dbltopfraction}{0.92}
+\makeatletter
+\g@addto@macro\UrlBreaks{\do\-\do\_}
+\makeatother
+
+% Set \anonymoustrue for double-blind review submission.
+\newif\ifanonymous
+\anonymousfalse
+
+\input{generated_metrics}
+
+\begin{document}
+
+\title{Budget-Limited Duplicate Reads on Mirrored Disks}
+
+\ifanonymous
+\author{\IEEEauthorblockN{Anonymous Authors}}
+\else
+\author{
+\IEEEauthorblockN{Farhan Tanvir Utshaw}
+\IEEEauthorblockA{\textit{Department of Computer Science} \\
+\textit{Missouri State University} \\
+Springfield, Missouri, USA \\
+fu774s@MissouriState.edu}
+\and
+\IEEEauthorblockN{Shahbano Waqar}
+\IEEEauthorblockA{\textit{Department of Computer Science} \\
+\textit{Missouri State University} \\
+Springfield, Missouri, USA \\
+sw797s@MissouriState.edu}
+}
+\fi
+
+\IEEEaftertitletext{\vspace{-1.0\baselineskip}}
+
+\maketitle
+
+\begin{abstract}
+Mirrored rotational hard drives (RAID-1) let storage layers mask tail-latency spikes by hedging slow reads to the alternate disk after a delay $\Delta$, at the cost of extra disk I/O and lingering losing requests. We evaluate whether adding an active-pair concurrency budget ($P$) and an alternate-drive queue threshold ($T$) preserves tail-latency gains without excessive duplicate I/O. We built a C++20 Linux \texttt{io\_uring} prototype and conducted a unified 10~s $\times$ 5 evaluation (\TotalRuns{} runs, \RateLow{}/\RateHigh{}~reads/s) across round-robin, less-busy-first, fixed-delay hedging across $\Delta \in [8.0, 22.0]$~ms, budget-limited hedging across $(P, T, \Delta)$, and an early-permit-release variant. At $\Delta{=}9.566$~ms ($p_{90}$), $P{=}2, T{=}1$ cuts light-load single-drive p99 by \RedLightA\%--\RedLightB\% (to 24.91 and 23.04~ms) at 1.136--1.137$\times$ replicas versus 1.297--1.307$\times$ for fixed-delay. However, equal-cost $\Delta$ sweeps show that raising $\Delta$ to 16--22~ms matches light-load efficiency (24.31~ms at 1.112$\times$) and strictly beats $p_{90}$-gated budgeting under dual-drive contention (43.22~ms at 1.192$\times$ vs.\ 50.11~ms at 1.191$\times$), while relaxing $T$ to 4 recovers saturation tails (41.70~ms). Holding permits until both reads drain bounds concurrent residual losers to $P$ (vs.\ 9--20 for fixed-delay and up to \EarlyTrMaxLos{} for early release), whereas early release inflates duplicates back onto unthrottled hedging without Pareto gains.
+\end{abstract}
+
+\begin{IEEEkeywords}
+mirrored disks, hedged requests, tail latency, \texttt{io\_uring}, storage systems
+\end{IEEEkeywords}
+
+\input{sections/intro}
+\input{sections/motivation}
+\input{sections/design}
+\input{sections/implementation}
+\input{sections/evaluation}
+\input{sections/related-work}
+\input{sections/discussion}
+\input{sections/conclusion}
+
+\clearpage
+\onecolumn\twocolumn
+\raggedbottom
+{\interlinepenalty=10000
+\IEEEtriggeratref{8}
+\bibliographystyle{IEEEtran}
+\bibliography{references}}
+
+\end{document}
