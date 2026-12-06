@@ -48,7 +48,7 @@ class TimedNoise:
     def work(self, index):
         record = self.records[index]
         try:
-            fd = os.open(self.path, os.O_RDONLY | O_DIRECT)
+            fd = os.open(self.path, os.O_RDONLY | os.O_DIRECT)
             try:
                 blocks = os.fstat(fd).st_size // BLOCK
                 rng = random.Random(self.seed + index)
@@ -66,8 +66,8 @@ class TimedNoise:
                     record.update(reads=done, end_ns=time.monotonic_ns())
             finally:
                 os.close(fd)
-        except (OSError, ValueError, threading.BrokenBarrierError) as exc:
-            record["error"] = str(exc)
+        except Exception as exc:
+            record["error"] = f"{type(exc).__name__}: {exc}"
             self.ready.abort()
 
     def activate(self, origin_ns):
@@ -353,12 +353,16 @@ def main():
         cap_stats = {}
         for m in ("disk-a", "disk-b", "less-busy"):
             pre = cal_dir / f"cap-{m}"
-            res, _ = measured_case(args, pre, make_cfg(f"cap-{m}", m), 1500, 0, "none")
+            if args.resume and Path(f"{pre}-environment.json").is_file():
+                res = summarize(pre)
+            else:
+                res, _ = measured_case(args, pre, make_cfg(f"cap-{m}", m), 1500, 0, "none")
             cap_stats[m] = res["useful_reads_per_sec"]
         cmax = round(cap_stats["less-busy"])
         p90_pre = cal_dir / "cap-paced-mod"
         mod_r = max(20, round(cmax * 0.60))
-        measured_case(args, p90_pre, make_cfg("cap-paced-mod", "less-busy"), round(mod_r * 6), mod_r, "none")
+        if not (args.resume and Path(f"{p90_pre}-environment.json").is_file()):
+            measured_case(args, p90_pre, make_cfg("cap-paced-mod", "less-busy"), round(mod_r * 6), mod_r, "none")
         emp_p90 = round(percentile(load_samples_us([Path(f"{p90_pre}-logical.csv")]), 0.90))
         print(f"CALIBRATED_DEPTH_{args.depth}: disk_a={cap_stats['disk-a']:.1f}, "
               f"disk_b={cap_stats['disk-b']:.1f}, combined_lb={cmax} IOPS, emp_p90={emp_p90}us",

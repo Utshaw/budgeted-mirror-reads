@@ -2,12 +2,15 @@
 """Local pure-Python verification of summarize(), loser distribution, SingleR solver,
 and bootstrap statistics against existing real data and synthetic fixtures."""
 import csv
+import os
 from pathlib import Path
 import tempfile
+import time
 import unittest
 
 from solve_singler import load_samples_us, solve_singler
-from tools import BLOCK, loser_distribution, read_rows, summarize
+from study_suite import TimedNoise
+from tools import BLOCK, loser_distribution, prepare, read_rows, summarize
 
 
 class ConferenceToolsTest(unittest.TestCase):
@@ -77,6 +80,22 @@ class ConferenceToolsTest(unittest.TestCase):
             self.assertGreater(d_r, 0)
             self.assertLessEqual(q_r, 1.0)
             self.assertLessEqual(extra_r, 0.16)
+
+    def test_timed_noise_on_linux(self):
+        if not hasattr(os, "O_DIRECT"):
+            self.skipTest("O_DIRECT requires Linux")
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+            p = Path(tmp) / "noise.dat"
+            prepare([p], 1)
+            try:
+                with TimedNoise(p, 2, 720) as n:
+                    time.sleep(0.15)
+            except OSError as exc:
+                self.skipTest(f"O_DIRECT not supported on temp fs: {exc}")
+            # On WSL/tmpfs O_DIRECT may raise EINVAL inside worker, skip gracefully if tmpfs
+            if any("EINVAL" in r.get("error", "") for r in n.records):
+                self.skipTest("O_DIRECT rejected on temp filesystem")
+            n.check()
 
 
 if __name__ == "__main__":
