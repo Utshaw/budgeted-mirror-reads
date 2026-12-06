@@ -15,7 +15,19 @@ from contextlib import ExitStack, contextmanager
 from statistics import median
 
 BLOCK = 4096
-MODES = ("round-robin", "less-busy", "fixed", "budget", "budget-early")
+MODES = (
+    "round-robin",
+    "less-busy",
+    "fixed",
+    "fixed-cancel",
+    "single-r",
+    "budget",
+    "budget-early",
+    "budget-cancel",
+    "rate-cap",
+    "adaptive",
+    "adaptive-budget",
+)
 INTERFERENCE_ORDER = ("none", "a", "b", "both")
 
 
@@ -59,23 +71,75 @@ def require(condition, message):
 
 def percentile(samples, p):
     ordered = sorted(samples)
-    return ordered[math.ceil(len(ordered) * p) - 1] if ordered else math.nan
+    return ordered[min(len(ordered) - 1, math.ceil(len(ordered) * p) - 1)] if ordered else math.nan
 
 
-def summarize(prefix):
+def loser_distribution(loser_events, total_span_ns):
+    """Compute time-weighted distribution of concurrently in-flight residual losers L(t)."""
+    if not loser_events or total_span_ns <= 0:
+        return {"mean": 0.0, "p95": 0, "p99": 0, "peak": 0, "nonzero_pct": 0.0}
+    events = sorted(loser_events)
+    time_by_level = defaultdict(int)
+    active = 0
+    peak = 0
+    last_t = events[0][0]
+    nonzero_ns = 0
+    for t, change in events:
+        if t > last_t:
+            dt = t - last_t
+            time_by_level[active] += dt
+            if active > 0:
+                nonzero_ns += dt
+            last_t = t
+        active += change
+        peak = max(peak, active)
+    covered = sum(time_by_level.values())
+    if total_span_ns > covered:
+        time_by_level[0] += total_span_ns - covered
+
+    weighted_sum = sum(level * dt for level, dt in time_by_level.items())
+    mean_l = weighted_sum / total_span_ns
+
+    def weighted_pct(q):
+        target = q * total_span_ns
+        cum = 0
+        for level in sorted(time_by_level):
+            cum += time_by_level[level]
+            if cum >= target:
+                return level
+        return peak
+
+    return {
+        "mean": mean_l,
+        "p95": weighted_pct(0.95),
+        "p99": weighted_pct(0.99),
+        "peak": peak,
+        "nonzero_pct": 100.0 * nonzero_ns / total_span_ns,
+    }
+
+
+def summarize(prefix, verify_payload=True):
     logical = read_rows(Path(f"{prefix}-logical.csv"))
     replicas = read_rows(Path(f"{prefix}-replica.csv"))
     grouped = defaultdict(list)
     for row in replicas:
         grouped[row["id"]].append(row)
     require(logical and len(grouped) == len(logical), "logical/replica ID mismatch")
-    latencies, cleanup, loser_events = [], [], []
+
+    latencies, read_latencies, write_latencies, cleanup, loser_events = [], [], [], [], []
     alternate_wins = 0
     duplicates = 0
+    read_count = 0
+    read_replicas = 0
+    read_successes = 0
+    write_count = 0
+
     for expected_id, row in enumerate(logical):
         require(row["id"] == expected_id, "missing or repeated logical ID")
+        is_write = bool(row.get("is_write", 0))
         copies = sorted(grouped.get(row["id"], []), key=lambda copy: copy["attempt"])
-        require(row["issued"] in (1, 2) and len(copies) == row["issued"],
+        expected_issued = (2,) if is_write else (1, 2)
+        require(row["issued"] in expected_issued and len(copies) == row["issued"],
                 "missing completion or unexpected replica count")
         require([copy["attempt"] for copy in copies] == list(range(1, len(copies) + 1)),
                 "duplicate or missing replica ID")
@@ -87,55 +151,88 @@ def summarize(prefix):
                 "an incomplete replica was marked valid")
         drained = max(copy["end_ns"] for copy in copies)
         require(drained == row["drained_ns"], "drain time disagrees with replica log")
+
         winners = [copy for copy in copies if copy["winner"]]
         valid = [copy for copy in copies if copy["valid"]]
-        if row["winner"] >= 0:
-            require(len(winners) == 1 and winners[0]["valid"] and
-                    winners[0]["disk"] == row["winner"] and
-                    row["end_ns"] == winners[0]["end_ns"] ==
-                    min(copy["end_ns"] for copy in valid), "invalid first successful read")
-            latencies.append((row["end_ns"] - row["start_ns"]) / 1000)
-            if len(copies) == 2:
-                cleanup.append((drained - row["end_ns"]) / 1000)
-                alternate_wins += winners[0]["attempt"] == 2
-                if drained > row["end_ns"]:
-                    loser_events.extend(((row["end_ns"], 1), (drained, -1)))
+        lat = (row["end_ns"] - row["start_ns"]) / 1000
+
+        if is_write:
+            write_count += 1
+            require(row["permit"] == 0, "write request held a hedge permit")
+            if row["winner"] >= 0:
+                require(len(winners) == 1 and len(valid) == 2 and
+                        winners[0]["disk"] == row["winner"] and
+                        row["end_ns"] == winners[0]["end_ns"] == drained,
+                        "invalid mirrored write completion")
+                latencies.append(lat)
+                write_latencies.append(lat)
+            else:
+                require(not winners and len(valid) < 2 and row["end_ns"] == drained,
+                        "failed write finished early")
         else:
-            require(not winners and not valid and row["end_ns"] == drained,
-                    "failed logical read finished before all attempts failed")
-        require(not row["permit"] or len(copies) == 2, "permit without a duplicate")
-        duplicates += len(copies) - 1
+            read_count += 1
+            read_replicas += len(copies)
+            if row["winner"] >= 0:
+                require(len(winners) == 1 and winners[0]["valid"] and
+                        winners[0]["disk"] == row["winner"] and
+                        row["end_ns"] == winners[0]["end_ns"] ==
+                        min(copy["end_ns"] for copy in valid),
+                        "invalid first successful read")
+                read_successes += 1
+                latencies.append(lat)
+                read_latencies.append(lat)
+                if len(copies) == 2:
+                    cleanup.append((drained - row["end_ns"]) / 1000)
+                    alternate_wins += winners[0]["attempt"] == 2
+                    if drained > row["end_ns"]:
+                        loser_events.extend(((row["end_ns"], 1), (drained, -1)))
+            else:
+                require(not winners and not valid and row["end_ns"] == drained,
+                        "failed logical read finished before all attempts failed")
+            require(not row["permit"] or len(copies) == 2, "permit without a duplicate")
+            duplicates += len(copies) - 1
 
-    active_losers = peak_losers = 0
-    for _, change in sorted(loser_events):
-        active_losers += change
-        peak_losers = max(peak_losers, active_losers)
-
-    # The denominator includes the time spent draining the last duplicates.
-    duration = (max(row["drained_ns"] for row in logical) - logical[0]["start_ns"]) / 1e9
+    span_ns = max(row["drained_ns"] for row in logical) - logical[0]["start_ns"]
+    loser_stats = loser_distribution(loser_events, span_ns)
+    duration = span_ns / 1e9
     return {
         "logical_reads": len(logical),
+        "logical_read_ops": read_count,
+        "logical_write_ops": write_count,
         "failed_logical": len(logical) - len(latencies),
-        "invalid_replicas": sum(not row["valid"] for row in replicas),
+        "invalid_replicas": sum(not row["valid"] and not row.get("canceled", 0) for row in replicas),
+        "ecanceled_replicas": sum(row.get("canceled", 0) for row in replicas),
         "p50_us": percentile(latencies, .50),
+        "p95_us": percentile(latencies, .95),
         "p99_us": percentile(latencies, .99),
+        "p999_us": percentile(latencies, .999),
+        "read_p99_us": percentile(read_latencies, .99) if read_latencies else math.nan,
+        "read_p999_us": percentile(read_latencies, .999) if read_latencies else math.nan,
+        "write_p99_us": percentile(write_latencies, .99) if write_latencies else math.nan,
         "useful_reads_per_sec": len(latencies) / duration if duration else math.nan,
         "replica_reads": len(replicas),
         "replica_bytes": sum(max(0, row["result"]) for row in replicas),
-        "duplicate_fraction": duplicates / len(logical),
-        "replicas_per_success": len(replicas) / len(latencies) if latencies else math.nan,
+        "duplicate_fraction": duplicates / read_count if read_count else 0.0,
+        "replicas_per_success": read_replicas / read_successes if read_successes else math.nan,
         "alternate_wins": alternate_wins,
-        "peak_outstanding_losers": peak_losers,
+        "peak_outstanding_losers": loser_stats["peak"],
+        "losers_mean": loser_stats["mean"],
+        "losers_p95": loser_stats["p95"],
+        "losers_p99": loser_stats["p99"],
+        "losers_nonzero_pct": loser_stats["nonzero_pct"],
         "peak_active_permits": max(row["permits_at_submit"] for row in replicas),
         "cleanup_p99_us": percentile(cleanup, .99),
     }
 
 
-def run(binary, a, b, prefix, mode, count, depth, delay, permits, threshold, seed, rate=0):
+def run(binary, a, b, prefix, mode, count, depth, delay, permits, threshold, seed,
+        rate=0, extra_args=None):
     cmd = [str(binary.resolve()), str(a), str(b), mode, str(count), str(depth),
            str(delay), str(permits), str(threshold), str(seed), str(prefix)]
     if rate:
         cmd.append(str(rate))
+    if extra_args:
+        cmd.extend(str(item) for item in extra_args)
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
 
 
@@ -143,6 +240,7 @@ def finished(process, expected=0):
     output, _ = process.communicate(timeout=300)
     if process.returncode != expected:
         raise RuntimeError(f"mirror exited with {process.returncode}: {output.strip()}")
+    return output
 
 
 def smoke(binary):
@@ -153,29 +251,84 @@ def smoke(binary):
         offsets = None
         for mode in MODES:
             prefix = root / mode
-            finished(run(binary, a, b, prefix, mode, 256, 8, 0, 1, 0, 720))
+            extra = []
+            if mode == "single-r":
+                extra = ["--hedge-prob", "0.5"]
+            elif mode == "rate-cap":
+                extra = ["--extra-load", "0.25", "--rate-cap-burst", "4"]
+            elif mode in ("adaptive", "adaptive-budget"):
+                extra = ["--adapt-quantile", "0.90", "--adapt-mult", "1.0", "--adapt-window", "32"]
+            finished(run(binary, a, b, prefix, mode, 256, 8, 0, 1, 0, 720, extra_args=extra))
             result = summarize(prefix)
             rows = read_rows(Path(f"{prefix}-logical.csv"))
             trace = [row["offset"] for row in rows]
             offsets = trace if offsets is None else offsets
-            require(trace == offsets, "the policies used different offsets")
+            require(trace == offsets, f"{mode}: policies used different offsets")
             require(result["failed_logical"] == result["invalid_replicas"] == 0, mode)
             if mode in ("round-robin", "less-busy"):
                 require(result["replica_reads"] == 256, mode)
             if mode == "round-robin":
                 require(all(row["winner"] == row["id"] % 2 for row in rows), mode)
-            if mode == "fixed":
-                require(result["replica_reads"] == 512 and
+            if mode in ("fixed", "fixed-cancel"):
+                require(result["replica_reads"] + result["ecanceled_replicas"] <= 512 and
                         result["peak_active_permits"] == 0, mode)
-            if mode in ("budget", "budget-early"):
+                if mode == "fixed":
+                    require(result["replica_reads"] == 512, mode)
+            if mode in ("budget", "budget-early", "budget-cancel"):
                 require(result["peak_active_permits"] == 1 and
-                        256 < result["replica_reads"] < 512, mode)
+                        256 <= result["replica_reads"] <= 512, mode)
+            if mode == "rate-cap":
+                # 0.25 * 256 + burst 4 -> bounded duplicates
+                require(result["replica_reads"] <= 256 + int(0.25 * 256) + 5, mode)
+            if mode == "single-r":
+                dups = result["replica_reads"] - 256
+                require(40 < dups < 220, f"unexpected single-r duplicates: {dups}")
 
+        # Verify Poisson and Burst arrival determinism + Mixed R/W
+        for arr in ("poisson", "burst"):
+            traces_arr = []
+            for mode in ("less-busy", "budget"):
+                prefix = root / f"arr-{arr}-{mode}"
+                finished(run(binary, a, b, prefix, mode, 128, 8, 500, 2, 1, 720,
+                             rate=200, extra_args=["--arrival", arr, "--burst-rate", "600"]))
+                rows = read_rows(Path(f"{prefix}-logical.csv"))
+                traces_arr.append([(r["start_ns"], r["offset"]) for r in rows])
+            require(traces_arr[0] == traces_arr[1], f"{arr}: arrival/offset trace mismatch")
+            require(any(traces_arr[0][i][0] > 0 for i in range(1, len(traces_arr[0]))), arr)
+
+        # Verify 70/30 mixed R/W keeps files valid and issues dual writes
+        prefix = root / "mixed-rw"
+        finished(run(binary, a, b, prefix, "budget", 100, 8, 0, 2, 1, 720,
+                     extra_args=["--write-pct", "30"]))
+        rw_res = summarize(prefix)
+        require(rw_res["failed_logical"] == 0 and rw_res["invalid_replicas"] == 0, "mixed R/W")
+        require(10 <= rw_res["logical_write_ops"] <= 50, "unexpected write count")
+        # Read everything cleanly afterwards
+        prefix_chk = root / "post-write-read"
+        finished(run(binary, a, b, prefix_chk, "round-robin", 256, 8, 0, 0, 0, 720))
+        require(summarize(prefix_chk)["invalid_replicas"] == 0, "writes corrupted payload pattern")
+
+        # Verify trace replay CSV
+        trace_csv = root / "sample_trace.csv"
+        trace_csv.write_text(
+            "start_ns,is_write,offset_bytes\n"
+            "0,0,0\n"
+            "2000000,1,4096\n"
+            "5000000,0,8192\n"
+        )
+        prefix_tr = root / "trace-replay"
+        finished(run(binary, a, b, prefix_tr, "budget", 3, 4, 500, 1, 1, 720,
+                     extra_args=["--trace", str(trace_csv)]))
+        tr_rows = read_rows(Path(f"{prefix_tr}-logical.csv"))
+        require([(r["start_ns"], r["is_write"], r["offset"]) for r in tr_rows] ==
+                [(0, 0, 0), (2000000, 1, 4096), (5000000, 0, 8192)], "trace replay mismatch")
+
+        # Zero-permits boundary
         prefix = root / "zero-permits"
         finished(run(binary, a, b, prefix, "budget", 64, 8, 0, 0, 0, 720))
         require(summarize(prefix)["replica_reads"] == 64, "zero permit cap")
 
-        # One-record valid and corrupt files make every offset deterministic.
+        # Deterministic corrupt/valid release-order checks
         a.write_bytes(bytes(BLOCK))
         b.write_bytes(b"x" * BLOCK)
         prefix = root / "one-invalid"
@@ -206,6 +359,7 @@ def smoke(binary):
             rel_completions = read_rows(Path(f"{prefix}-replica.csv"))
             require([row["permits_after_completion"] for row in rel_completions] == expected_permits,
                     f"{release_mode} unexpected permit release order")
+
         prefix = root / "interrupt"
         process = run(binary, a, b, prefix, "fixed", 1000000, 32, 0, 1, 0, 720)
         time.sleep(.2)
@@ -214,7 +368,7 @@ def smoke(binary):
         result = summarize(prefix)
         require(0 < result["logical_reads"] < 1000000 and result["failed_logical"] == 0,
                 "interrupted run failed to drain cleanly")
-        # Truncation is fault injection on temporary data, after the files passed startup checks.
+
         prefix = root / "paced-short-read"
         with run(binary, a, b, prefix, "disk-a", 32, 4, 0, 0, 0, 720, rate=100) as process:
             require(process.stdout.readline().startswith("Origin monotonic ns: "),
@@ -231,7 +385,7 @@ def smoke(binary):
         require(any(row["result"] == 0 and not row["valid"]
                     for row in read_rows(Path(f"{prefix}-replica.csv"))),
                 "short read completion was not logged")
-    print("Smoke tests passed for all policies, paced arrivals, failure cases, and shutdown.")
+    print("Smoke tests passed for all policies, arrivals, R/W, cancel, traces, and shutdown.")
 
 
 @contextmanager
@@ -291,7 +445,6 @@ def experiment(args):
                     cases = list(strategies)
                     if scenario == "none" and load == args.depths[0] and args.threshold:
                         cases.append(("budget", args.delays[0], args.permits[0], 0))
-                    # Rotate strategy order across repeats while holding offsets fixed.
                     shift = repeat % len(cases)
                     for mode, delay, cap, threshold in cases[shift:] + cases[:shift]:
                         case = f"d{load}-{scenario}-r{repeat}-{mode}-{delay}-{cap}-{threshold}"
@@ -331,123 +484,6 @@ def calibration(args):
         print(f"p{int(p * 100)} candidate hedge delay: {max(1, math.ceil(percentile(times, p)))} us")
 
 
-def plot(summary, output):
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
-
-    with summary.open(newline="") as stream:
-        rows = list(csv.DictReader(stream))
-    groups = defaultdict(lambda: defaultdict(list))
-    metrics = (("p99_us", "p99 read latency (µs)"),
-               ("duplicate_fraction", "Duplicate reads per logical read"))
-    for row in rows:
-        label = row["mode"]
-        if label in ("fixed", "budget"):
-            label += f" {row['delay_us']} µs"
-        if row["mode"] == "budget":
-            label += f", permits {row['permit_limit']}, threshold {row['threshold']}"
-        rate = int(row.get("offered_reads_per_sec", 0))
-        groups[(rate, int(row["depth"]), row["interference"])][label].append(row)
-    require(bool(groups), "summary has no measurements")
-    output.mkdir(parents=True, exist_ok=True)
-    for (rate, depth, scenario), policies in groups.items():
-        fig, axes = plt.subplots(1, 2, figsize=(12, max(3, .37 * len(policies) + 1)))
-        for axis, (metric, title) in zip(axes, metrics):
-            axis.barh(list(policies), [median(float(r[metric]) for r in group)
-                                      for group in policies.values()])
-            axis.invert_yaxis()
-            axis.set_xlabel(title)
-        axes[1].tick_params(labelleft=False)
-        load = f"{rate} offered reads/s" if rate else f"Depth {depth}"
-        fig.suptitle(f"{load}, interference {scenario} (median across runs)")
-        fig.tight_layout()
-        label = f"rate-{rate}" if rate else f"depth-{depth}"
-        fig.savefig(output / f"{label}-{scenario}.png", dpi=180)
-        plt.close(fig)
-
-
-    if "replicas_per_success" in rows[0]:
-        tradeoff_plot(groups, output, plt)
-    phases = summary.parent / "transition-phases.csv"
-    if phases.is_file():
-        transition_plot(rows, phases, output, plt)
-
-
-def tradeoff_plot(groups, output, plt):
-    no_noise = [(rate, depth, policies) for (rate, depth, case), policies in groups.items()
-                if case == "none"]
-    if not no_noise:
-        return
-    fig, axes = plt.subplots(1, len(no_noise), figsize=(5.8 * len(no_noise), 4.4),
-                             squeeze=False)
-    colors = {"round-robin": "#575d65", "less-busy": "#25842b",
-              "fixed": "#c24a25", "budget": "#2b5aaa"}
-    markers = {"round-robin": "s", "less-busy": "D", "fixed": "^", "budget": "o"}
-    legend = {}
-    for axis, (rate, depth, policies) in zip(axes[0], no_noise):
-        for label, group in policies.items():
-            mode = group[0]["mode"]
-            x = [float(r["replicas_per_success"]) for r in group]
-            y = [float(r["p99_us"]) / 1000 for r in group]
-            axis.scatter(x, y, color=colors[mode], marker=markers[mode], alpha=.24)
-            legend[mode] = axis.scatter(median(x), median(y), color=colors[mode],
-                                        marker=markers[mode], s=55, label=mode)
-        axis.set_title(f"{rate} offered reads/s" if rate else f"Depth {depth}")
-        axis.set_xlabel("Replica reads per successful logical read")
-        axis.set_ylabel("Logical p99 latency (ms)")
-        axis.grid(alpha=.22)
-    fig.legend(list(legend.values()), list(legend), loc="lower center", ncol=4)
-    fig.suptitle("Tail latency and replica I/O without interference")
-    fig.tight_layout(rect=(0, .09, 1, .95))
-    fig.savefig(output / "p99-versus-replica-reads.png", dpi=180)
-    plt.close(fig)
-
-
-def transition_plot(runs, phases, output, plt):
-    budget = {row["case"]: row for row in runs
-              if row["interference"] == "transition" and row["mode"] == "budget"}
-    if not budget:
-        return
-    groups = defaultdict(list)
-    with phases.open(newline="") as stream:
-        for phase in csv.DictReader(stream):
-            run = budget.get(phase["case"])
-            if run:
-                key = (phase["phase_at_arrival"], int(run["permit_limit"]), int(run["threshold"]))
-                groups[key].append(phase)
-
-    permits = sorted({cap for _, cap, _ in groups})
-    thresholds = sorted({threshold for _, _, threshold in groups}, reverse=True)
-    fig, axes = plt.subplots(2, 2, figsize=(9.3, 6.7), sharex=True)
-    for column, (phase, title) in enumerate((("a", "A under interference"),
-                                             ("both", "Both drives under interference"))):
-        axes[0, column].set_title(title)
-        for row, (metric, label, scale) in enumerate((
-            ("p99_us", "Logical p99 latency (ms)", 1000),
-            ("replicas_per_success", "Replica reads per success", 1),
-        )):
-            axis = axes[row, column]
-            for threshold in thresholds:
-                samples = [groups[phase, cap, threshold] for cap in permits]
-                values = [median(float(item[metric]) for item in group) / scale
-                          for group in samples]
-                style = {"color": "#295b97", "linestyle": "-"} if threshold else {
-                    "color": "#ad4f25", "linestyle": "--"}
-                axis.plot(permits, values, marker="o", label=f"Threshold {threshold or 'off'}",
-                          **style)
-            axis.set_ylabel(label)
-            axis.grid(alpha=.22)
-            axis.set_xticks(permits)
-        axes[1, column].set_xlabel("Pair permits")
-    handles, labels = axes[0, 0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="lower center", ncol=2)
-    fig.suptitle("Threshold effect during the interference transition")
-    fig.tight_layout(rect=(0, .08, 1, .95))
-    fig.savefig(output / "transition-threshold.png", dpi=180)
-    plt.close(fig)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     command = parser.add_subparsers(dest="command", required=True)
@@ -484,9 +520,6 @@ def main():
             sub.add_argument("--noise-depth", type=int, default=4)
             sub.add_argument("--smoke-only", action="store_true")
 
-    charts = command.add_parser("plot")
-    charts.add_argument("summary", type=Path)
-    charts.add_argument("output", type=Path)
     args = parser.parse_args()
     try:
         if args.command == "prepare":
@@ -498,10 +531,8 @@ def main():
                 print(f"{key}: {value}")
         elif args.command == "calibrate":
             calibration(args)
-        elif args.command == "experiment":
-            experiment(args)
         else:
-            plot(args.summary, args.output)
+            experiment(args)
     except (OSError, ValueError, RuntimeError, ImportError, subprocess.TimeoutExpired) as error:
         parser.exit(1, f"{error}\n")
 

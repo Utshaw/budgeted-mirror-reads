@@ -1,19 +1,13 @@
 \section{Introduction}
 \label{sec:intro}
 
-Predictable read latency remains challenging on rotational hard disk drives (HDDs)~\cite{hao2016tail}, where seek delays, rotational misses, and co-located background I/O trigger sharp millisecond spikes. Mirroring across two physical drives (RAID-1)~\cite{patterson1988raid,bitton1988disk,thomasian2008reliability} lets schedulers route to the less-busy replica at dispatch~\cite{linux_md_raid1}, yet once a read queues behind a burst of interference, dispatch-time heuristics cannot rescue it.
+Predictable read latency remains challenging on rotational hard disk drives (HDDs)~\cite{hao2016tail}, where seek delays, rotational misses, and co-located background I/O trigger sharp millisecond spikes. Mirroring across two physical drives (RAID-1)~\cite{patterson1988raid,bitton1988disk,thomasian2008reliability} lets dispatch schedulers choose the less-busy drive~\cite{linux_md_raid1}, yet once a read queues behind a stall burst, dispatch-time heuristics cannot rescue it.
 
-Hedged requests~\cite{dean2013tail} issue a backup read to the alternate drive if the primary stays pending past delay $\Delta$. Unthrottled hedging masks single-drive stalls on mirrored HDDs but inflates duplicate I/O, can worsen quiet-load tails, and leaves uncancelled losing reads occupying drive queues after logical completion.
+Hedged requests~\cite{dean2013tail} issue a backup read to the alternate drive if the primary stays pending past delay $\Delta$. On mirrored HDDs, however, reads already dispatched to SATA hardware cannot be cleanly cancelled at the platter~\cite{vulimiri2013low}. Unthrottled hedging masks single-drive stalls at the expense of duplicate I/O and lingering losing reads occupying drive queues after logical completion.
 
-To test whether a concurrency budget and queue check improve the latency-versus-I/O frontier over timing alone, we investigate two questions:
+\textbf{Thesis.} \emph{On mirrored HDDs, tuning the hedge delay $\Delta$ does most of the latency-versus-I/O work; a bounded-loser concurrency guard and queue check keep hedging safe under overload, bursts, and bimodal stalls.} To evaluate this thesis rigorously, we test three falsifiable hypotheses:
 \begin{itemize}
-    \item \textbf{RQ1:} When does limiting duplicate reads via an active-pair permit pool ($P$) and an alternate-drive queue threshold ($T$) outperform fixed-delay hedging tuned across $\Delta$ at equal replica cost?
-    \item \textbf{RQ2:} How do permit-until-drain accounting, threshold $T$, and delay $\Delta$ govern duplicate amplification, residual in-flight losers, and dual-drive saturation?
-\end{itemize}
-
-We build a read-only C++20 \texttt{io\_uring}~\cite{axboe2019io_uring} prototype on two 1~TB SATA HDDs and make three contributions from a unified 10~s $\times$ 5 native Linux suite (\TotalRuns{} runs):
-\begin{itemize}
-    \item \textbf{Equal-cost Pareto comparison:} Sweeping $\Delta \in [8.007, 22.000]$~ms alongside $(P, T)$ reveals that waiting longer ($\Delta{=}16$--22~ms) filters routine rotational delays more selectively than $p_{90}$ queue rationing ($T{=}1$), matching light single-drive efficiency and outperforming $p_{90}$-gated budgets under dual-drive interference.
-    \item \textbf{Full $P \times T$ saturation diagnosis:} Replay of per-replica logs over $T \in \{1,2,4,0\}$ shows why $T{=}1$ starves hedging (1,348 threshold denials vs.\ 0 permit denials for $P{=}2$) and how relaxing $T$ or raising $\Delta$ to 12.5~ms recovers the Pareto frontier.
-    \item \textbf{Permit-until-drain ablation:} Comparing drain-time vs.\ winner-time permit release shows early release collapses effective amplification back onto unthrottled fixed-delay (spiking residual losers up to \EarlyTrMaxLos{}) with zero latency-per-replica gain.
+    \item \textbf{H1 (Delay Tuning vs.\ Static Budgets):} Tuning $\Delta$ (or SingleR optimal $(d,q)$~\cite{kaler2017optimal}) matches or outperforms static $(P,T)$ concurrency and queue-threshold budgeting at matched replica amplification across steady loads.
+    \item \textbf{H2 (Overload \& Burst Safety):} Unbounded hedging degrades tail latency and goodput under saturation, bursty arrivals, or correlated stalls via lingering losers and metastable work amplification~\cite{bronson2021metastable}, whereas permit-until-drain ($L \le P$) bounds residual losers and preserves recovery.
+    \item \textbf{H3 (Transferable Delay Selection):} A simple idle-calibrated delay rule (e.g., $\Delta = k \cdot p_{90}$) or online quantile estimator transfers near-optimal Pareto efficiency across interference patterns, full-disk spans, and distinct hardware.
 \end{itemize}

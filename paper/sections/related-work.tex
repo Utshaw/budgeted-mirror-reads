@@ -1,23 +1,29 @@
 \section{Related Work}
 \label{sec:related}
 
-Table~\ref{tab:related} compares budgeted mirrored hedging with disk routing, distributed cloning, and modern tail-tolerance layers. Classic RAID-1 schedulers~\cite{patterson1988raid,bitton1988disk,thomasian2005performance,thomasian2008reliability,linux_md_raid1} select a drive at dispatch time and cannot rescue post-dispatch contention stalls. Hedged and tied requests~\cite{dean2013tail}, Dolly~\cite{ananthanarayanan2013effective}, Vulimiri et al.~\cite{vulimiri2013low}, and C3~\cite{suresh2015c3} target multi-server clusters with cancellation or adaptive scoring, whereas two-HDD mirrors hit only two physical arms without hardware abort. Hao et al.~\cite{hao2016tail} documented disk tail spikes; MittOS~\cite{hao2017mittos}, LinnOS~\cite{hao2020linnos}, and IODA~\cite{li2021ioda} modify OS queues, neural predictors, or NVMe firmware, while our prototype operates purely from user-space \texttt{io\_uring}.
+Table~\ref{tab:related} situates our study relative to mirror schedulers, distributed request hedging, and tail-tolerant storage interfaces.
+
+\textbf{Mirrored disk and RAID schedulers.} Classic disk shadowing and RAID-1 designs~\cite{patterson1988raid,bitton1988disk,thomasian2005performance,thomasian2008reliability} route each read to one replica at dispatch time—minimizing seek distance, pending depth, or primary affinity, as in Linux \texttt{md} \texttt{raid1.c} (\texttt{read\_balance}), ZFS, Btrfs, and Ceph~\cite{linux_md_raid1}. Once a request queues behind background interference or internal disk recovery, dispatch-time routing cannot rescue it. Empirical field studies (\textit{The Tail at Store}~\cite{hao2016tail}) showed that real HDDs and RAID groups routinely exhibit millisecond-to-second slowdowns from internal error recovery, seek outliers, and background maintenance.
+
+\textbf{Delay tuning, redundancy without cancellation, and throttling.} Hedged requests~\cite{dean2013tail} dispatch a backup replica after delay $\Delta$, and Dolly~\cite{ananthanarayanan2013effective} clones small interactive jobs within a cluster cloning budget using delay assignment. Vulimiri et al.~\cite{vulimiri2013low} analytically and empirically show when redundancy cuts latency \emph{without assuming cancellation} (e.g., external DNS queries whose in-flight work cannot be revoked), whereas C3~\cite{suresh2015c3} uses adaptive replica scoring and distributed rate control. For optimal delay choice, Kaler et al.~\cite{kaler2017optimal} prove that \texttt{SingleR}—waiting an optimal threshold $d$ before reissuing with probability $q$—minimizes tail latency for a given reissue budget over empirical latency distributions. Production RPC stacks such as Twitter Finagle (\texttt{maxExtraLoad} in \texttt{MethodBuilder})~\cite{finagle_methodbuilder} and gRPC (\texttt{hedgingPolicy} and \texttt{retryThrottling})~\cite{grpc_a6_retries} cap duplicate load fraction or token balances globally, while metastable failure studies~\cite{bronson2021metastable,huang2022metastable} show how unchecked retries and redundancy trigger sustained collapse under bursts. Unlike stateless rate caps or cluster-scale RPCs with tied cancellation, a two-HDD mirror cannot abort dispatched ATA/SATA reads at the platter, motivating both equal-cost $\Delta$ comparison and permit-until-drain bounding of residual losers.
+
+\textbf{OS and device tail-tolerance layers.} MittOS~\cite{hao2017mittos} adds fast rejection in the OS I/O queue, LinnOS~\cite{hao2020linnos} predicts SSD I/O latency via a light neural network, and IODA~\cite{li2021ioda} builds host/NVMe predictability contracts. Our harness studies mirrored hedging purely in user space over commodity \texttt{io\_uring}~\cite{axboe2019io_uring} and SATA disks.
 
 \begin{table*}[t]
 \centering
 \caption{Comparison of Tail-Tolerance and Mirrored-Read Approaches}
 \label{tab:related}
 \scriptsize
-\setlength{\tabcolsep}{3pt}
+\setlength{\tabcolsep}{2.5pt}
 \begin{tabular}{@{}lccccl@{}}
 \toprule
-Approach & Device Support & Bounds Dup. & Draining Losers & Eval.\ on HDDs & Key Insight \\
+Approach & Device Support & Rate/Dup.\ Control & Residual Losers & Eval.\ on HDDs & Key Insight \\
 \midrule
-Round-robin / Shortest-queue~\cite{bitton1988disk,thomasian2008reliability} & No & N/A & N/A & Yes & Dispatch routing; no post-submit recovery \\
-Hedged requests~\cite{dean2013tail} & No & No & Tied cancel & No & Backup after $\Delta$ masks slow tails \\
-C3~\cite{suresh2015c3} & No & N/A (no dup.) & No & No & Adaptive replica scoring and rate control \\
-MittOS / LinnOS / IODA~\cite{hao2017mittos,hao2020linnos,li2021ioda} & OS / NN / NVMe & N/A & No & Partial & Fast rejection or flash predictability contract \\
-\textbf{Ours (Budgeted / $\Delta$-tuned)} & \textbf{No} & \textbf{Yes ($P, T, \Delta$)} & \textbf{Yes ($\le P$)} & \textbf{Yes} & \textbf{Permit-until-drain + $\Delta$/threshold Pareto} \\
+Dispatch routing (\texttt{md} \texttt{raid1.c})~\cite{bitton1988disk,thomasian2008reliability,linux_md_raid1} & No & N/A & N/A & Yes & Shortest-queue / seek routing; no rescue after submit \\
+Hedged requests~\cite{dean2013tail,vulimiri2013low} & No & Optional rate cap & Unbounded w/o cancel & No & Backup after $\Delta$; Vulimiri models non-cancellable work \\
+SingleR / Finagle / gRPC~\cite{kaler2017optimal,finagle_methodbuilder,grpc_a6_retries} & No & $(d,q)$ or token cap & Unbounded concurrency & No & Optimal delay + global load fraction / retry throttling \\
+MittOS / LinnOS / IODA~\cite{hao2017mittos,hao2020linnos,li2021ioda} & OS / NN / NVMe & SLO reject / failover & No & Partial & OS fast-reject or flash predictability contracts \\
+\textbf{Ours ($\Delta$ tuning + Drain budget)} & \textbf{No} & \textbf{Yes ($\Delta, P, T$)} & \textbf{Yes ($\le P$)} & \textbf{Yes} & \textbf{Delay tuning drives Pareto; drain guard caps losers} \\
 \bottomrule
 \end{tabular}
 \end{table*}

@@ -3,7 +3,7 @@
 
 In a mirrored disk pair, any 4~KiB read can be served by Drive~A or Drive~B. Dispatch policies like round-robin or less-busy-first balance foreground queues when idle~\cite{bitton1988disk,thomasian2008reliability,linux_md_raid1}, but cannot rescue an already-submitted request when background I/O stalls one drive. Hedged requests~\cite{dean2013tail} add a timer $\Delta$: if pending past $\Delta$, a backup read targets the alternate disk.
 
-Fig.~\ref{fig:tradeoff} illustrates the steady-state tradeoff at $\Delta{=}p_{90}$ (9.566~ms). Under light single-drive interference (\RateLow{}~reads/s), $P{=}2, T{=}1$ captures most of fixed-delay's tail reduction at half the duplicate overhead (1.136--1.137$\times$ vs.\ 1.297--1.307$\times$). Under dual-drive interference at \RateHigh{}~reads/s, however, fixed-delay cuts p99 to 39.76~ms at 1.605$\times$ replicas while $P{=}2, T{=}1$ stays near 59.04~ms (1.049$\times$). Crucially, reducing $\Delta$ or raising $\Delta$ shifts fixed-delay's own duplicate rate—motivating our equal-cost Pareto evaluation across $\Delta$, $P$, and $T$.
+Fig.~\ref{fig:tradeoff} illustrates the steady-state baseline at fixed $\Delta{=}p_{90}$ (9.566~ms). Relative to unthrottled $p_{90}$ fixed-delay, adding $P{=}2, T{=}1$ reduces single-drive duplicate overhead at \RateLow{}~reads/s (1.136--1.137$\times$ vs.\ 1.297--1.307$\times$), yet starves recovery under dual-drive interference at \RateHigh{}~reads/s (59.04~ms at 1.049$\times$ vs.\ 39.76~ms at 1.605$\times$). Crucially, varying $\Delta$ itself changes fixed-delay's duplicate rate—motivating our equal-cost Pareto comparison across $\Delta$, rate-capped hedging, and drain-bounded concurrency budgets.
 
 \begin{figure*}[t]
     \centering
