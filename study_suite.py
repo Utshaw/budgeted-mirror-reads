@@ -314,7 +314,6 @@ def suite_plan(args, cal=None):
             make_cfg("fix-p90", "fixed", p90),
             make_cfg("fix-d17", "fixed", d17),
             make_cfg("fix-cancel", "fixed-cancel", p90),
-            make_cfg("fix-async-can", "fixed-cancel", p90, extra_args=["--force-async"]),
             make_cfg("bud-2-1", "budget", p90, 2, 1),
             make_cfg("bud-4-4", "budget", d13, 4, 4),
             make_cfg("early-4-0", "budget-early", p90, 4, 0),
