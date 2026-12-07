@@ -63,6 +63,8 @@ class ConferenceToolsTest(unittest.TestCase):
             m = summarize(pre)
             self.assertEqual(m["logical_read_ops"], 1)
             self.assertEqual(m["logical_write_ops"], 1)
+            self.assertEqual(m["hedges_issued"], 1)
+            self.assertEqual(m["hedges_won"], 1)
             self.assertEqual(m["ecanceled_replicas"], 1)
             self.assertEqual(m["invalid_replicas"], 0)
             self.assertAlmostEqual(m["replicas_per_success"], 2.0, places=3)
@@ -148,6 +150,32 @@ class ConferenceToolsTest(unittest.TestCase):
         m = fit_overload_analytic_model(fake_ov)
         self.assertGreater(m["goodput_r2"], 0.90)
         self.assertLess(m["goodput_rmse"], 15.0)
+
+    def test_step2_ablation_and_nvme_audit_plans(self):
+        from types import SimpleNamespace
+        from study_suite import suite_plan
+
+        cal = {"combined_lb_iops": 496, "p75_us": 16600, "p90_us": 23356, "p95_us": 28596}
+        ab_args = SimpleNamespace(suite="ablation", rates=None, scenarios=None, base_rate=350, p90_us=9566)
+        rates, scens, cfgs = suite_plan(ab_args, cal)
+        self.assertEqual(rates, [round(496 * 0.92), round(496 * 1.06)])
+        self.assertEqual(scens, ["none"])
+        by_name = {c["name"]: c for c in cfgs}
+        for name in ("bud-4-4-p90", "early-4-4-p90", "bud-4-0-p90", "early-4-0-p90", "t-only-4-p90"):
+            self.assertEqual(by_name[name]["delay_us"], 23356)
+        self.assertEqual(by_name["t-only-4-p90"]["permits"], 4096)
+        self.assertEqual(by_name["t-only-4-p90"]["threshold"], 4)
+        for name in ("bud-4-4-d13", "early-4-4-d13", "t-only-4-d13"):
+            self.assertEqual(by_name[name]["delay_us"], round(23356 * 1.30))
+
+        nv_cal = {"combined_lb_iops": 202282, "p75_us": 68, "p90_us": 85, "p95_us": 91}
+        nv_args = SimpleNamespace(suite="nvme-audit", rates=None, scenarios=None, base_rate=202282, p90_us=85)
+        n_rates, n_scens, n_cfgs = suite_plan(nv_args, nv_cal)
+        self.assertEqual(n_rates, [round(202282 * 0.65), round(202282 * 0.98)])
+        self.assertEqual(n_scens, ["none", "a"])
+        nv_names = {c["name"]: c for c in n_cfgs}
+        self.assertEqual(nv_names["fix-d13-nvme"]["delay_us"], nv_names["bud-4-4-nvme"]["delay_us"])
+        self.assertEqual(nv_names["early-4-4-nvme"]["delay_us"], nv_names["bud-4-4-nvme"]["delay_us"])
 
 
 if __name__ == "__main__":

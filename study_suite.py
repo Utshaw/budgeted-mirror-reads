@@ -210,7 +210,8 @@ def print_summary_table(rows):
 def run_calibration(args, cal_dir):
     cal_dir.mkdir(parents=True, exist_ok=True)
     cap_stats = {}
-    cap_count = 25000 if args.suite == "nvme" else 1500
+    is_nvme = args.suite in ("nvme", "nvme-audit")
+    cap_count = 25000 if is_nvme else 1500
     for m in ("disk-a", "disk-b", "less-busy"):
         pre = cal_dir / f"cap-{m}"
         if args.resume and Path(f"{pre}-environment.json").is_file():
@@ -221,7 +222,7 @@ def run_calibration(args, cal_dir):
     cmax = round(cap_stats["less-busy"])
     mod_r = max(20, round(cmax * 0.60))
     p90_pre = cal_dir / "cap-paced-mod"
-    p_count = min(30000, round(mod_r * 3.0)) if args.suite == "nvme" else round(mod_r * 8.0)
+    p_count = min(30000, round(mod_r * 3.0)) if is_nvme else round(mod_r * 8.0)
     if not (args.resume and Path(f"{p90_pre}-environment.json").is_file()):
         measured_case(args, p90_pre, make_cfg("cap-paced-mod", "less-busy"), p_count, mod_r, "none")
     samples = load_samples_us([Path(f"{p90_pre}-logical.csv")])
@@ -385,6 +386,37 @@ def suite_plan(args, cal=None):
             make_cfg("adapt-bud-tr", "adaptive-budget", p90, 4, 4,
                      ["--adapt-quantile", "0.90", "--adapt-mult", "1.30", "--adapt-min-us", "500"]),
         ]
+    elif args.suite == "ablation":
+        rates = args.rates or [round(cmax * 0.92), round(cmax * 1.06)]
+        scenarios = args.scenarios or ["none"]
+        configs = [
+            make_cfg("lb", "less-busy"),
+            make_cfg("fix-p90", "fixed", p90),
+            make_cfg("fix-d13", "fixed", d13),
+            make_cfg("bud-4-4-p90", "budget", p90, 4, 4),
+            make_cfg("early-4-4-p90", "budget-early", p90, 4, 4),
+            make_cfg("bud-4-0-p90", "budget", p90, 4, 0),
+            make_cfg("early-4-0-p90", "budget-early", p90, 4, 0),
+            make_cfg("t-only-4-p90", "budget", p90, 4096, 4),
+            make_cfg("bud-4-4-d13", "budget", d13, 4, 4),
+            make_cfg("early-4-4-d13", "budget-early", d13, 4, 4),
+            make_cfg("bud-4-0-d13", "budget", d13, 4, 0),
+            make_cfg("early-4-0-d13", "budget-early", d13, 4, 0),
+            make_cfg("t-only-4-d13", "budget", d13, 4096, 4),
+        ]
+    elif args.suite == "nvme-audit":
+        rates = args.rates or [round(cmax * 0.65), round(cmax * 0.98)]
+        scenarios = args.scenarios or ["none", "a"]
+        configs = [
+            make_cfg("lb-nvme", "less-busy"),
+            make_cfg("fix-p90-nvme", "fixed", max(50, p90)),
+            make_cfg("fix-d13-nvme", "fixed", max(50, d13)),
+            make_cfg("bud-4-4-nvme", "budget", max(50, d13), 4, 4),
+            make_cfg("early-4-4-nvme", "budget-early", max(50, d13), 4, 4),
+            make_cfg("t-only-4-nvme", "budget", max(50, d13), 4096, 4),
+            make_cfg("ratecap-20-nvme", "rate-cap", max(50, p90), 0, 0,
+                     ["--extra-load", "0.20", "--rate-cap-burst", "10"]),
+        ]
     else:  # nvme contrast
         rates = args.rates or [round(cmax * 0.65), round(cmax * 0.98)]
         scenarios = ["none", "a"]
@@ -407,18 +439,21 @@ def main():
     p.add_argument("--binary", type=Path, default=Path("./mirror"))
     p.add_argument("--suite", choices=(
         "calibrate", "capacity-probe", "steady", "overload", "burst",
-        "stall-recovery", "rw70", "cancel", "trace", "nvme"
+        "stall-recovery", "rw70", "cancel", "trace", "nvme",
+        "ablation", "nvme-audit"
     ), required=True)
     p.add_argument("--cal-json", type=Path, default=None, help="Calibration summary.json to lock rates/delays")
     p.add_argument("--seconds", type=float, default=None)
     p.add_argument("--repeats", type=int, default=None)
     p.add_argument("--depth", type=int, default=16)
     p.add_argument("--noise-depth", type=int, default=2)
-    p.add_argument("--warmup-reads", type=int, default=128)
+    p.add_argument("--warmup-reads", type=int, default=None)
     p.add_argument("--seed", type=int, default=720)
     p.add_argument("--base-rate", type=int, default=350)
     p.add_argument("--p90-us", type=int, default=9566)
     p.add_argument("--rates", type=int, nargs="+", default=None)
+    p.add_argument("--scenarios", nargs="+", default=None)
+    p.add_argument("--shuffle", action="store_true", help="Shuffle run order across policies and repeats")
     p.add_argument("--trace-file", type=Path, default=None)
     p.add_argument("--resume", action="store_true")
     p.add_argument("--dry-run", action="store_true")
@@ -427,12 +462,16 @@ def main():
     if args.seconds is None:
         if args.suite == "nvme":
             args.seconds = 2.0
+        elif args.suite == "nvme-audit":
+            args.seconds = 5.0
         elif args.suite == "capacity-probe":
             args.seconds = 8.0
         else:
             args.seconds = 15.0
     if args.repeats is None:
         args.repeats = 2 if args.suite == "capacity-probe" else 10
+    if args.warmup_reads is None:
+        args.warmup_reads = 2048 if args.suite == "nvme-audit" else 128
 
     cal = json.loads(args.cal_json.read_text()) if args.cal_json and args.cal_json.is_file() else None
     rates, scenarios, configs = suite_plan(args, cal)
@@ -447,7 +486,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=args.resume)
     cal_dir = args.output / "calibration"
     cal_dir.mkdir(exist_ok=True)
-    if args.suite in ("calibrate", "capacity-probe", "nvme"):
+    if cal is None and args.suite in ("calibrate", "capacity-probe", "nvme", "nvme-audit"):
         cal = run_calibration(args, cal_dir)
         if args.suite == "calibrate":
             return
@@ -465,45 +504,52 @@ def main():
 
     runs_dir = args.output / "runs"
     runs_dir.mkdir(exist_ok=True)
-    rows = []
-    traces = {}
+    schedule = []
     for rate in rates:
         count = round(rate * args.seconds)
         for scenario in scenarios:
             for repeat in range(args.repeats):
                 shift = repeat % len(configs)
                 for cfg in configs[shift:] + configs[:shift]:
-                    case = f"r{rate}-{scenario}-rep{repeat}-{cfg['name']}"
-                    cdir = runs_dir / case
-                    prefix = cdir / "run"
-                    env_p = Path(f"{prefix}-environment.json")
-                    loaded = False
-                    if args.resume and env_p.is_file():
-                        try:
-                            metrics = summarize(prefix)
-                            require(metrics["logical_reads"] == count, "count mismatch")
-                            loaded = True
-                            print(f"{case} [resumed]", flush=True)
-                        except (OSError, ValueError):
-                            shutil.rmtree(cdir)
-                    if not loaded:
-                        print(case, flush=True)
-                        cdir.mkdir(exist_ok=True)
-                        metrics, _ = measured_case(args, prefix, cfg, count, rate, scenario)
-                    logical = read_rows(Path(f"{prefix}-logical.csv"))
-                    t_hash = hashlib.sha256(
-                        repr([(r["start_ns"], r.get("is_write", 0), r["offset"]) for r in logical]).encode()
-                    ).hexdigest()
-                    key_trace = (rate, "--write-pct" in cfg.get("extra_args", []))
-                    require(traces.setdefault(key_trace, t_hash) == t_hash, f"trace mismatch: {case}")
-                    rows.append({
-                        "case": case, "suite": args.suite, "label": cfg["name"],
-                        "mode": cfg["mode"], "rate": rate, "scenario": scenario,
-                        "repeat": repeat, "delay_us": cfg["delay_us"],
-                        "permits": cfg["permits"], "threshold": cfg["threshold"],
-                        "trace_sha256": t_hash, **metrics,
-                    })
-                    write_csv(args.output / "summary.csv", rows)
+                    schedule.append((rate, count, scenario, repeat, cfg))
+    if args.shuffle or args.suite in ("nvme-audit", "ablation"):
+        random.Random(args.seed + 999).shuffle(schedule)
+
+    rows = []
+    traces = {}
+    total_runs = len(schedule)
+    for order_idx, (rate, count, scenario, repeat, cfg) in enumerate(schedule):
+        case = f"r{rate}-{scenario}-rep{repeat}-{cfg['name']}"
+        cdir = runs_dir / case
+        prefix = cdir / "run"
+        env_p = Path(f"{prefix}-environment.json")
+        loaded = False
+        if args.resume and env_p.is_file():
+            try:
+                metrics = summarize(prefix)
+                require(metrics["logical_reads"] == count, "count mismatch")
+                loaded = True
+                print(f"[{order_idx + 1}/{total_runs}] {case} [resumed]", flush=True)
+            except (OSError, ValueError):
+                shutil.rmtree(cdir)
+        if not loaded:
+            print(f"[{order_idx + 1}/{total_runs}] {case}", flush=True)
+            cdir.mkdir(exist_ok=True)
+            metrics, _ = measured_case(args, prefix, cfg, count, rate, scenario)
+        logical = read_rows(Path(f"{prefix}-logical.csv"))
+        t_hash = hashlib.sha256(
+            repr([(r["start_ns"], r.get("is_write", 0), r["offset"]) for r in logical]).encode()
+        ).hexdigest()
+        key_trace = (rate, "--write-pct" in cfg.get("extra_args", []))
+        require(traces.setdefault(key_trace, t_hash) == t_hash, f"trace mismatch: {case}")
+        rows.append({
+            "case": case, "order_idx": order_idx, "suite": args.suite,
+            "label": cfg["name"], "mode": cfg["mode"], "rate": rate,
+            "scenario": scenario, "repeat": repeat, "delay_us": cfg["delay_us"],
+            "permits": cfg["permits"], "threshold": cfg["threshold"],
+            "trace_sha256": t_hash, **metrics,
+        })
+        write_csv(args.output / "summary.csv", rows)
 
     print_summary_table(rows)
 

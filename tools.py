@@ -214,6 +214,8 @@ def summarize(prefix, verify_payload=True):
         "replica_reads": len(replicas),
         "replica_bytes": sum(max(0, row["result"]) for row in replicas),
         "duplicate_fraction": duplicates / read_count if read_count else 0.0,
+        "hedges_issued": duplicates,
+        "hedges_won": alternate_wins,
         "replicas_per_success": read_replicas / read_successes if read_successes else math.nan,
         "alternate_wins": alternate_wins,
         "peak_outstanding_losers": loser_stats["peak"],

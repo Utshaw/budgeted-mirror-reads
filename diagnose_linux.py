@@ -31,7 +31,7 @@ def read_sysfs(path):
         return f"<err: {exc}>"
 
 
-def probe_jitter(target_path, reads=2000, seed=720, spike_ms=25.0):
+def probe_jitter(target_path, reads=2000, seed=720, spike_ms=25.0, warmup_reads=0):
     fd = os.open(target_path, os.O_RDONLY | os.O_DIRECT)
     lat_ms = []
     spikes = []
@@ -39,8 +39,12 @@ def probe_jitter(target_path, reads=2000, seed=720, spike_ms=25.0):
         size = os.fstat(fd).st_size
         blocks = size // BLOCK
         rng = random.Random(seed)
-        t0 = time.monotonic_ns()
         with mmap.mmap(-1, BLOCK) as buf:
+            for _ in range(warmup_reads):
+                off = rng.randrange(blocks) * BLOCK
+                if os.preadv(fd, [buf], off) != BLOCK:
+                    raise RuntimeError("short warmup read")
+            t0 = time.monotonic_ns()
             for i in range(reads):
                 off = rng.randrange(blocks) * BLOCK
                 s = time.monotonic_ns()
@@ -58,6 +62,7 @@ def probe_jitter(target_path, reads=2000, seed=720, spike_ms=25.0):
     s_lat = sorted(lat_ms)
     return {
         "reads": reads,
+        "warmup_reads": warmup_reads,
         "p50_ms": round(s_lat[int(0.50 * reads)], 3),
         "p90_ms": round(s_lat[int(0.90 * reads)], 3),
         "p99_ms": round(s_lat[int(0.99 * reads)], 3),
@@ -65,6 +70,7 @@ def probe_jitter(target_path, reads=2000, seed=720, spike_ms=25.0):
         "max_ms": round(s_lat[-1], 3),
         "spike_count_ge_threshold": len(spikes),
         "first_20_spikes": spikes[:20],
+        "all_spikes": spikes[:200],
     }
 
 
@@ -74,6 +80,8 @@ def main():
     p.add_argument("b", type=Path, help="Replica file B (e.g. .../mirror.dat)")
     p.add_argument("--cancel-probe", type=Path, default=Path("./cancel_probe"))
     p.add_argument("--reads", type=int, default=2000)
+    p.add_argument("--warm-reads", type=int, default=6000)
+    p.add_argument("--extra-probe", type=Path, nargs="*", default=[], help="Extra files/raw block devs for cancel_probe")
     p.add_argument("--out", type=Path, default=Path("results/phase1-diagnostics.json"))
     args = p.parse_args()
 
@@ -85,6 +93,7 @@ def main():
         "targets": {},
         "sysfs": {},
         "jitter": {},
+        "warm_jitter": {},
         "cancel_probe": [],
     }
 
@@ -114,21 +123,33 @@ def main():
     for label, path in (("a", args.a), ("b", args.b)):
         print(f"Probing single-disk O_DIRECT jitter on {label} ({path})...", flush=True)
         report["jitter"][label] = probe_jitter(path, reads=args.reads)
+    if args.warm_reads > 0:
+        print(f"Probing post-warmup {args.warm_reads}-read jitter on Drive A...", flush=True)
+        report["warm_jitter"]["a"] = probe_jitter(
+            args.a, reads=args.warm_reads, seed=721, warmup_reads=128
+        )
 
     if args.cancel_probe.exists():
         cp_bin = str(args.cancel_probe.resolve())
-        for extra in ([], ["--force-async"]):
-            for depth in (1, 8, 16):
-                for delay_us in (0, 200, 1000):
-                    print(f"Running cancel_probe depth={depth} delay_us={delay_us} extra={extra}...", flush=True)
-                    res = run_cmd([cp_bin, str(args.a), "30", str(depth), str(delay_us), "720", *extra])
-                    report["cancel_probe"].append({"depth": depth, "delay_us": delay_us, "extra": extra, **res})
+        probe_targets = [("hdd_primary", args.a)] + [(f"extra_{i}", ep) for i, ep in enumerate(args.extra_probe)]
+        for tname, tpath in probe_targets:
+            for extra in ([], ["--force-async"]):
+                for depth in (1, 8, 16):
+                    for delay_us in (0, 200, 1000):
+                        print(f"Running cancel_probe target={tname} depth={depth} delay_us={delay_us} extra={extra}...", flush=True)
+                        res = run_cmd([cp_bin, str(tpath), "30", str(depth), str(delay_us), "720", *extra])
+                        report["cancel_probe"].append({
+                            "target": tname, "path": str(tpath),
+                            "depth": depth, "delay_us": delay_us, "extra": extra, **res,
+                        })
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2) + "\n")
     print(f"Saved diagnostics to {args.out}")
-    print("Jitter A:", json.dumps({k: v for k, v in report["jitter"]["a"].items() if k != "first_20_spikes"}))
-    print("Jitter B:", json.dumps({k: v for k, v in report["jitter"]["b"].items() if k != "first_20_spikes"}))
+    print("Jitter A:", json.dumps({k: v for k, v in report["jitter"]["a"].items() if k not in ("first_20_spikes", "all_spikes")}))
+    print("Jitter B:", json.dumps({k: v for k, v in report["jitter"]["b"].items() if k not in ("first_20_spikes", "all_spikes")}))
+    if "a" in report["warm_jitter"]:
+        print("Warm A:", json.dumps({k: v for k, v in report["warm_jitter"]["a"].items() if k != "first_20_spikes"}))
     for cp in report["cancel_probe"]:
         print("CancelProbe:", cp["stdout"] or cp["stderr"])
 
