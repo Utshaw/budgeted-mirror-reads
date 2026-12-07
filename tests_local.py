@@ -8,6 +8,8 @@ import tempfile
 import time
 import unittest
 
+from analyze_conference import bootstrap_median_ci, fit_overload_analytic_model, paired_pct_ci
+from export_linux_results import window_timeseries
 from solve_singler import load_samples_us, solve_singler
 from study_suite import TimedNoise
 from tools import BLOCK, convert_msr_trace, generate_locality_trace, loser_distribution, prepare, read_rows, summarize
@@ -109,6 +111,43 @@ class ConferenceToolsTest(unittest.TestCase):
             convert_msr_trace(msr, conv, target_mib=16)
             self.assertEqual(conv.read_text().splitlines()[1], "0,0,8192")
             self.assertEqual(conv.read_text().splitlines()[2], "100000000,1,16384")
+
+    def test_window_timeseries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rdir = Path(tmp) / "runs" / "r422-stall-burst-rep0-fix-p90"
+            rdir.mkdir(parents=True)
+            with open(rdir / "run-logical.csv", "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["id", "offset", "start_ns", "end_ns", "drained_ns", "winner",
+                            "issued", "permit", "admitted_ns", "is_write", "delay_us"])
+                # Bin 0: request finishes at 10ms, loser drains at 210ms (200ms loser span in 1s bin -> l_mean=0.2)
+                w.writerow([0, 0, 0, 10_000_000, 210_000_000, 1, 2, 0, 0, 0, 5000])
+                w.writerow([1, 4096, 1_100_000_000, 1_105_000_000, 1_105_000_000, 0, 1, 0, 1_100_000_000, 0, 5000])
+            ts = window_timeseries(Path(tmp) / "runs", bin_s=1.0, max_s=3.0)
+            self.assertEqual(len(ts), 2)
+            self.assertAlmostEqual(ts[0]["l_mean_med"], 0.2, places=3)
+            self.assertEqual(ts[0]["l_max_max"], 1)
+            self.assertAlmostEqual(ts[1]["p99_med_ms"], 5.0, places=3)
+
+    def test_bootstrap_and_analytic_model(self):
+        ci = bootstrap_median_ci([10, 11, 12, 13, 14, 15, 16, 17, 18, 19])
+        self.assertAlmostEqual(ci["med"], 14.5)
+        self.assertLessEqual(ci["lo"], ci["med"])
+        self.assertGreaterEqual(ci["hi"], ci["med"])
+
+        fake_ov = [
+            {"scenario": "none", "rate": "456", "label": "lb", "repeat": "0",
+             "useful_reads_per_sec": "454.5", "replicas_per_success": "1.000", "p99_us": "133820"},
+            {"scenario": "none", "rate": "526", "label": "lb", "repeat": "0",
+             "useful_reads_per_sec": "492.2", "replicas_per_success": "1.000", "p99_us": "820500"},
+            {"scenario": "none", "rate": "456", "label": "fix-p90", "repeat": "0",
+             "useful_reads_per_sec": "375.0", "replicas_per_success": "1.678", "p99_us": "2507020"},
+            {"scenario": "none", "rate": "456", "label": "ratecap-20", "repeat": "0",
+             "useful_reads_per_sec": "440.5", "replicas_per_success": "1.200", "p99_us": "445670"},
+        ]
+        m = fit_overload_analytic_model(fake_ov)
+        self.assertGreater(m["goodput_r2"], 0.90)
+        self.assertLess(m["goodput_rmse"], 15.0)
 
 
 if __name__ == "__main__":
