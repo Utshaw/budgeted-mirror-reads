@@ -203,6 +203,12 @@ std::vector<TraceEvent> load_trace(const std::string& path, uint64_t blocks) {
     return events;
 }
 
+bool trace_has_writes(const std::string& path) {
+    for (const auto& ev : load_trace(path, 1))
+        if (ev.is_write) return true;
+    return false;
+}
+
 class Run {
     std::array<int, 2> files;
     uint64_t blocks;
@@ -756,7 +762,8 @@ int main(int argc, char** argv) {
                 throw std::runtime_error("Unknown option: " + std::string(flag));
         }
 
-        const bool writable = wcfg.write_pct > 0;
+        const bool writable = wcfg.write_pct > 0 ||
+                              (!wcfg.trace_path.empty() && trace_has_writes(wcfg.trace_path));
         File a(argv[1], writable), b(argv[2], writable);
         if ((a.is_block_device || b.is_block_device) && writable && !wcfg.allow_raw_write)
             throw std::runtime_error("Refusing raw block device writes without --allow-raw-write");

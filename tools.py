@@ -321,6 +321,8 @@ def smoke(binary):
         prefix_tr = root / "trace-replay"
         finished(run(binary, a, b, prefix_tr, "budget", 3, 4, 500, 1, 1, 720,
                      extra_args=["--trace", str(trace_csv)]))
+        tr_res = summarize(prefix_tr)
+        require(tr_res["failed_logical"] == 0 and tr_res["logical_write_ops"] == 1, "trace write failed")
         tr_rows = read_rows(Path(f"{prefix_tr}-logical.csv"))
         require([(r["start_ns"], r["is_write"], r["offset"]) for r in tr_rows] ==
                 [(0, 0, 0), (2000000, 1, 4096), (5000000, 0, 8192)], "trace replay mismatch")
