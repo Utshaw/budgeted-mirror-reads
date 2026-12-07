@@ -1,0 +1,234 @@
+{
+  "uname": {
+    "rc": 0,
+    "stdout": "Linux storagesystems-Precision-3630-Tower 7.0.0-44-generic #44~24.04.1-Ubuntu SMP PREEMPT_DYNAMIC Tue Nov 10 20:33:11 UTC 2 x86_64 x86_64 x86_64 GNU/Linux",
+    "stderr": ""
+  },
+  "lsblk": {
+    "rc": 0,
+    "stdout": "NAME        KNAME     PKNAME  TYPE   SIZE ROTA TRAN   MODEL                     FSTYPE   MOUNTPOINT                             SCHED       RQ-SIZE\nloop0       loop0             loop  66.8M    0                                  squashfs /snap/core24/2124                      none            128\nloop1       loop1             loop 286.4M    0                                  squashfs /snap/firefox/9269                     none            128\nloop2       loop2             loop  66.8M    0                                  squashfs /snap/core24/2307                      none            128\nloop3       loop3             loop     4K    0                                  squashfs /snap/bare/5                           none            128\nloop4       loop4             loop  12.8M    0                                  squashfs /snap/firmware-updater/293             none            128\nloop5       loop5             loop 260.8M    0                                  squashfs /snap/firefox/8863                     none            128\nloop6       loop6             loop  16.5M    0                                  squashfs /snap/firmware-updater/226             none            128\nloop7       loop7             loop 614.5M    0                                  squashfs /snap/gnome-46-2404/164                none            128\nloop8       loop8             loop   616M    0                                  squashfs /snap/gnome-46-2404/184                none            128\nloop9       loop9             loop  91.7M    0                                  squashfs /snap/gtk-common-themes/1535           none            128\nloop10      loop10            loop   402M    0                                  squashfs /snap/mesa-2404/1839                   none            128\nloop11      loop11            loop  11.9M    0                                  squashfs /snap/snap-store/1509                  none            128\nloop12      loop12            loop  11.9M    0                                  squashfs /snap/snap-store/1522                  none            128\nloop13      loop13            loop  50.3M    0                                  squashfs /snap/snapd/27738                      none            128\nloop14      loop14            loop  32.5M    0                                  squashfs /snap/snapd/28332                      none            128\nloop15      loop15            loop   828K    0                                  squashfs /snap/snapd-desktop-integration/391    none            128\nsda         sda               disk 931.5G    1 sata   WDC WD10EZEX-75WN4A0                                                      mq-deadline      64\n\u251c\u2500sda1      sda1      sda     part    16M    1                                                                                  mq-deadline      64\n\u2514\u2500sda2      sda2      sda     part 931.5G    1                                  ntfs     /media/storagesystems/D6CAB02ECAB00CAD mq-deadline      64\nsdb         sdb               disk 931.5G    1 sata   WDC WD10EZEX-75WN4A0                                                      mq-deadline      64\n\u251c\u2500sdb1      sdb1      sdb     part    16M    1                                                                                  mq-deadline      64\n\u2514\u2500sdb2      sdb2      sdb     part 931.5G    1                                  ntfs     /media/storagesystems/20AEB668AEB6365E mq-deadline      64\nnvme0n1     nvme0n1           disk 465.8G    0 nvme   Samsung SSD 970 EVO 500GB                                                 none           1023\n\u251c\u2500nvme0n1p1 nvme0n1p1 nvme0n1 part   500M    0 nvme                             vfat     /boot/efi                              none           1023\n\u251c\u2500nvme0n1p2 nvme0n1p2 nvme0n1 part   128M    0 nvme                                                                             none           1023\n\u251c\u2500nvme0n1p3 nvme0n1p3 nvme0n1 part 360.5G    0 nvme                             ntfs                                            none           1023\n\u251c\u2500nvme0n1p4 nvme0n1p4 nvme0n1 part   4.7G    0 nvme                             ntfs                                            none           1023\n\u2514\u2500nvme0n1p5 nvme0n1p5 nvme0n1 part   100G    0 nvme                             ext4     /                                      none           1023",
+    "stderr": ""
+  },
+  "df": {
+    "rc": 0,
+    "stdout": "Filesystem     Type      Size  Used Avail Use% Mounted on\ntmpfs          tmpfs     1.6G  2.5M  1.6G   1% /run\n/dev/nvme0n1p5 ext4       98G   24G   70G  26% /\ntmpfs          tmpfs     7.8G  2.7M  7.8G   1% /dev/shm\ntmpfs          tmpfs     5.0M   16K  5.0M   1% /run/lock\nefivarfs       efivarfs  256K  100K  152K  40% /sys/firmware/efi/efivars\n/dev/nvme0n1p1 vfat      496M   50M  447M  11% /boot/efi\ntmpfs          tmpfs     1.6G  148K  1.6G   1% /run/user/1000\n/dev/sda2      ntfs3     932G  2.2G  930G   1% /media/storagesystems/D6CAB02ECAB00CAD\n/dev/sdb2      ntfs3     932G  2.2G  930G   1% /media/storagesystems/20AEB668AEB6365E",
+    "stderr": ""
+  },
+  "tools": {
+    "fio": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": ""
+    },
+    "mdadm": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": ""
+    },
+    "smartctl": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": ""
+    },
+    "hdparm": {
+      "rc": 0,
+      "stdout": "/usr/sbin/hdparm",
+      "stderr": ""
+    },
+    "nvme": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": ""
+    },
+    "blktrace": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": ""
+    }
+  },
+  "targets": {
+    "a": {
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror.dat",
+      "findmnt": {
+        "rc": 0,
+        "stdout": "/dev/sda2 ntfs3  rw,nosuid,nodev,relatime,uid=1000,gid=1000,acl,iocharset=utf8,prealloc",
+        "stderr": ""
+      },
+      "parent": "sda"
+    },
+    "b": {
+      "path": "/media/storagesystems/20AEB668AEB6365E/csc720-milestone3-linux/mirror.dat",
+      "findmnt": {
+        "rc": 0,
+        "stdout": "/dev/sdb2 ntfs3  rw,nosuid,nodev,relatime,uid=1000,gid=1000,acl,iocharset=utf8,prealloc",
+        "stderr": ""
+      },
+      "parent": "sdb"
+    }
+  },
+  "sysfs": {
+    "sda": {
+      "scheduler": "none [mq-deadline]",
+      "nr_requests": "64",
+      "read_ahead_kb": "8192",
+      "nomerges": "0",
+      "rotational": "1",
+      "device_queue_depth": "32",
+      "power_control": "on",
+      "smartctl_n": {
+        "rc": 1,
+        "stdout": "",
+        "stderr": "sudo: a password is required"
+      },
+      "hdparm_I_n": {
+        "rc": 1,
+        "stdout": "",
+        "stderr": "sudo: a password is required"
+      }
+    },
+    "sdb": {
+      "scheduler": "none [mq-deadline]",
+      "nr_requests": "64",
+      "read_ahead_kb": "8192",
+      "nomerges": "0",
+      "rotational": "1",
+      "device_queue_depth": "32",
+      "power_control": "on",
+      "smartctl_n": {
+        "rc": 1,
+        "stdout": "",
+        "stderr": "sudo: a password is required"
+      },
+      "hdparm_I_n": {
+        "rc": 1,
+        "stdout": "",
+        "stderr": "sudo: a password is required"
+      }
+    }
+  },
+  "jitter": {
+    "a": {
+      "reads": 2000,
+      "p50_ms": 5.521,
+      "p90_ms": 9.153,
+      "p99_ms": 10.153,
+      "p999_ms": 136.275,
+      "max_ms": 458.441,
+      "spike_count_ge_threshold": 3,
+      "first_20_spikes": [
+        {
+          "idx": 0,
+          "t_s": 0.0,
+          "off_mib": 159.16,
+          "ms": 458.441
+        },
+        {
+          "idx": 1,
+          "t_s": 0.4585,
+          "off_mib": 13.0,
+          "ms": 136.275
+        },
+        {
+          "idx": 1769,
+          "t_s": 10.4582,
+          "off_mib": 53.9,
+          "ms": 46.16
+        }
+      ]
+    },
+    "b": {
+      "reads": 2000,
+      "p50_ms": 5.895,
+      "p90_ms": 9.33,
+      "p99_ms": 10.344,
+      "p999_ms": 154.872,
+      "max_ms": 473.948,
+      "spike_count_ge_threshold": 3,
+      "first_20_spikes": [
+        {
+          "idx": 0,
+          "t_s": 0.0001,
+          "off_mib": 159.16,
+          "ms": 473.948
+        },
+        {
+          "idx": 1,
+          "t_s": 0.4741,
+          "off_mib": 13.0,
+          "ms": 154.872
+        },
+        {
+          "idx": 1684,
+          "t_s": 10.4727,
+          "off_mib": 394.14,
+          "ms": 40.566
+        }
+      ]
+    }
+  },
+  "cancel_probe": [
+    {
+      "depth": 1,
+      "delay_us": 0,
+      "rc": -1,
+      "stdout": "",
+      "stderr": "[Errno 2] No such file or directory: 'cancel_probe'"
+    },
+    {
+      "depth": 1,
+      "delay_us": 200,
+      "rc": -1,
+      "stdout": "",
+      "stderr": "[Errno 2] No such file or directory: 'cancel_probe'"
+    },
+    {
+      "depth": 1,
+      "delay_us": 1000,
+      "rc": -1,
+      "stdout": "",
+      "stderr": "[Errno 2] No such file or directory: 'cancel_probe'"
+    },
+    {
+      "depth": 8,
+      "delay_us": 0,
+      "rc": -1,
+      "stdout": "",
+      "stderr": "[Errno 2] No such file or directory: 'cancel_probe'"
+    },
+    {
+      "depth": 8,
+      "delay_us": 200,
+      "rc": -1,
+      "stdout": "",
+      "stderr": "[Errno 2] No such file or directory: 'cancel_probe'"
+    },
+    {
+      "depth": 8,
+      "delay_us": 1000,
+      "rc": -1,
+      "stdout": "",
+      "stderr": "[Errno 2] No such file or directory: 'cancel_probe'"
+    },
+    {
+      "depth": 16,
+      "delay_us": 0,
+      "rc": -1,
+      "stdout": "",
+      "stderr": "[Errno 2] No such file or directory: 'cancel_probe'"
+    },
+    {
+      "depth": 16,
+      "delay_us": 200,
+      "rc": -1,
+      "stdout": "",
+      "stderr": "[Errno 2] No such file or directory: 'cancel_probe'"
+    },
+    {
+      "depth": 16,
+      "delay_us": 1000,
+      "rc": -1,
+      "stdout": "",
+      "stderr": "[Errno 2] No such file or directory: 'cancel_probe'"
+    }
+  ]
+}
