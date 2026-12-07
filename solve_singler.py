@@ -85,6 +85,21 @@ def load_samples_us(paths):
     return samples
 
 
+def load_primary_samples_us(prefixes):
+    """Load attempt=1 primary read latencies from prefix-replica.csv (unbiased by hedges)."""
+    samples = []
+    for prefix in prefixes:
+        read_ids = {
+            row["id"] for row in read_rows(Path(f"{prefix}-logical.csv"))
+            if not row.get("is_write", 0)
+        }
+        for row in read_rows(Path(f"{prefix}-replica.csv")):
+            if (row["id"] in read_ids and row["attempt"] == 1
+                    and row["valid"] and not row.get("canceled", 0)):
+                samples.append((row["end_ns"] - row["start_ns"]) / 1000.0)
+    return samples
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("logical_csvs", type=Path, nargs="+")

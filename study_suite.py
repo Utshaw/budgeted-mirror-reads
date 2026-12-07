@@ -19,7 +19,7 @@ import subprocess
 import threading
 import time
 
-from solve_singler import load_samples_us, solve_singler
+from solve_singler import load_primary_samples_us, load_samples_us, solve_singler
 from tools import BLOCK, generate_locality_trace, percentile, read_rows, require, run, summarize
 
 
@@ -252,6 +252,79 @@ def run_calibration(args, cal_dir):
     return info
 
 
+def run_iterative_singler(args, cal_dir, rates, scenarios):
+    """Calibrate SingleR (d*, q*) iteratively at each evaluation (scenario, rate)
+    so realized extra load matches budget beta within +-0.015."""
+    cache_p = cal_dir / "singler-iter-calibration.json"
+    if args.resume and cache_p.is_file():
+        return json.loads(cache_p.read_text())
+
+    cal_secs = min(float(args.seconds), 10.0)
+    results = {}
+    for rate in rates:
+        cal_count = round(rate * cal_secs)
+        for scen in scenarios:
+            lb_prefixes = []
+            for rep in range(3):
+                pre = cal_dir / f"sr-{scen}-r{rate}-lb-{rep}"
+                if not (args.resume and Path(f"{pre}-environment.json").is_file()):
+                    measured_case(args, pre, make_cfg("lb", "less-busy"), cal_count, rate, scen)
+                lb_prefixes.append(pre)
+            base_samples = load_primary_samples_us(lb_prefixes)
+            scen_key = f"{scen}|{rate}"
+            results[scen_key] = {}
+
+            for beta in (0.10, 0.20, 0.35):
+                d_us, q_val, _, _ = solve_singler(base_samples, beta, 0.99)
+                d_lo, d_hi = None, None
+                best = (1e9, d_us, q_val, 0.0, 0)
+                for it in range(4):
+                    it_prefixes, extras = [], []
+                    cfg = make_cfg(f"singler-b{int(beta*100)}", "single-r", d_us, 0, 0,
+                                   ["--hedge-prob", f"{q_val:.4f}"])
+                    for rep in range(2):
+                        pre = cal_dir / f"sr-{scen}-r{rate}-b{int(beta*100)}-it{it}-r{rep}"
+                        if args.resume and Path(f"{pre}-environment.json").is_file():
+                            m = summarize(pre)
+                        else:
+                            m, _ = measured_case(args, pre, cfg, cal_count, rate, scen)
+                        it_prefixes.append(pre)
+                        extras.append(m["replicas_per_success"] - 1.0)
+                    realized = median(extras)
+                    err = abs(realized - beta)
+                    if err < best[0]:
+                        best = (err, d_us, q_val, realized, it + 1)
+                    print(f"SingleR-iter [{scen_key} beta={beta:.2f} it={it}]: "
+                          f"d={d_us}us q={q_val:.4f} -> realized_extra={realized:.4f}", flush=True)
+                    if err <= 0.015:
+                        break
+                    pri_samples = load_primary_samples_us(it_prefixes)
+                    d_sol, q_sol, _, _ = solve_singler(pri_samples, beta, 0.99)
+                    if realized > beta:
+                        d_lo = d_us if d_lo is None else max(d_lo, d_us)
+                    else:
+                        d_hi = d_us if d_hi is None else min(d_hi, d_us)
+                    if d_lo is not None and d_hi is not None:
+                        d_us = d_sol if (d_lo < d_sol < d_hi) else (d_lo + d_hi) // 2
+                        q_val = q_sol
+                    elif realized > beta:
+                        step_up = round(d_us * (1.0 + 0.5 * (realized - beta) / max(0.05, beta)))
+                        d_us = max(d_sol, step_up, d_us + 200)
+                        q_val = q_sol
+                    else:
+                        step_dn = max(100, round(d_us * 0.85))
+                        d_us = min(d_sol, step_dn) if d_sol < d_us else step_dn
+                        q_val = q_sol
+
+                lbl = f"singler-iter-{int(round(beta * 100))}"
+                results[scen_key][lbl] = {
+                    "beta": beta, "d_us": int(best[1]), "q": round(float(best[2]), 4),
+                    "cal_realized_extra": round(float(best[3]), 4), "iters": int(best[4]),
+                }
+    cache_p.write_text(json.dumps(results, indent=2) + "\n")
+    return results
+
+
 def suite_plan(args, cal=None):
     cmax = cal["combined_lb_iops"] if cal else args.base_rate
     p75 = cal["p75_us"] if cal else max(100, round(args.p90_us * 0.80))
@@ -417,6 +490,14 @@ def suite_plan(args, cal=None):
             make_cfg("ratecap-20-nvme", "rate-cap", max(50, p90), 0, 0,
                      ["--extra-load", "0.20", "--rate-cap-burst", "10"]),
         ]
+    elif args.suite == "singler-audit":
+        rates = args.rates or [round(cmax * 0.40), round(cmax * 0.72)]
+        scenarios = args.scenarios or ["a", "both"]
+        configs = [
+            sr_cfg(0.10, "singler-iter-10"),
+            sr_cfg(0.20, "singler-iter-20"),
+            sr_cfg(0.35, "singler-iter-35"),
+        ]
     else:  # nvme contrast
         rates = args.rates or [round(cmax * 0.65), round(cmax * 0.98)]
         scenarios = ["none", "a"]
@@ -440,7 +521,7 @@ def main():
     p.add_argument("--suite", choices=(
         "calibrate", "capacity-probe", "steady", "overload", "burst",
         "stall-recovery", "rw70", "cancel", "trace", "nvme",
-        "ablation", "nvme-audit"
+        "ablation", "nvme-audit", "singler-audit"
     ), required=True)
     p.add_argument("--cal-json", type=Path, default=None, help="Calibration summary.json to lock rates/delays")
     p.add_argument("--seconds", type=float, default=None)
@@ -466,6 +547,8 @@ def main():
             args.seconds = 5.0
         elif args.suite == "capacity-probe":
             args.seconds = 8.0
+        elif args.suite == "singler-audit":
+            args.seconds = 12.0
         else:
             args.seconds = 15.0
     if args.repeats is None:
@@ -486,11 +569,15 @@ def main():
     args.output.mkdir(parents=True, exist_ok=args.resume)
     cal_dir = args.output / "calibration"
     cal_dir.mkdir(exist_ok=True)
-    if cal is None and args.suite in ("calibrate", "capacity-probe", "nvme", "nvme-audit"):
+    if cal is None and args.suite in ("calibrate", "capacity-probe", "nvme", "nvme-audit", "singler-audit"):
         cal = run_calibration(args, cal_dir)
         if args.suite == "calibrate":
             return
         rates, scenarios, configs = suite_plan(args, cal)
+
+    sr_iter_map = {}
+    if args.suite == "singler-audit":
+        sr_iter_map = run_iterative_singler(args, cal_dir, rates, scenarios)
 
     if args.suite == "trace":
         trace_rate = rates[0]
@@ -508,11 +595,20 @@ def main():
     for rate in rates:
         count = round(rate * args.seconds)
         for scenario in scenarios:
+            scen_cfgs = configs
+            if sr_iter_map:
+                s_entry = sr_iter_map.get(f"{scenario}|{rate}", {})
+                scen_cfgs = [
+                    make_cfg(c["name"], "single-r", s_entry[c["name"]]["d_us"], 0, 0,
+                             ["--hedge-prob", f"{s_entry[c['name']]['q']:.4f}"])
+                    if c["name"] in s_entry else c
+                    for c in configs
+                ]
             for repeat in range(args.repeats):
-                shift = repeat % len(configs)
-                for cfg in configs[shift:] + configs[:shift]:
+                shift = repeat % len(scen_cfgs)
+                for cfg in scen_cfgs[shift:] + scen_cfgs[:shift]:
                     schedule.append((rate, count, scenario, repeat, cfg))
-    if args.shuffle or args.suite in ("nvme-audit", "ablation"):
+    if args.shuffle or args.suite in ("nvme-audit", "ablation", "singler-audit"):
         random.Random(args.seed + 999).shuffle(schedule)
 
     rows = []

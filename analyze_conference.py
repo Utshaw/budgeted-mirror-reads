@@ -117,6 +117,114 @@ def fit_overload_analytic_model(overload_rows):
     }
 
 
+def interp_frontier(pts, target_cost):
+    """Piecewise-linear interpolation of p99_ms along sorted (rps, p99_ms, label) curve."""
+    if not pts:
+        return None
+    ordered = sorted(pts, key=lambda x: x[0])
+    if target_cost < ordered[0][0] - 1e-4 or target_cost > ordered[-1][0] + 1e-4:
+        return None
+    if target_cost <= ordered[0][0]:
+        return ordered[0][1]
+    if target_cost >= ordered[-1][0]:
+        return ordered[-1][1]
+    for i in range(len(ordered) - 1):
+        x0, y0, _ = ordered[i]
+        x1, y1, _ = ordered[i + 1]
+        if x0 <= target_cost <= x1:
+            if abs(x1 - x0) < 1e-9:
+                return min(y0, y1)
+            t = (target_cost - x0) / (x1 - x0)
+            return y0 + t * (y1 - y0)
+    return None
+
+
+def matched_cost_summary(steady_rows, singler_rows=None, tol=0.02):
+    """Build per-condition equal-cost comparisons within +-tol replicas/success
+    and via piecewise-linear frontier interpolation."""
+    by_cond = defaultdict(lambda: defaultdict(list))
+    for r in steady_rows + (singler_rows or []):
+        by_cond[(r["scenario"], int(r["rate"]))][r["label"]].append(r)
+
+    report = {}
+    for (scen, rate), lbl_map in sorted(by_cond.items()):
+        med_stats = {}
+        for lbl, grp in lbl_map.items():
+            med_stats[lbl] = {
+                "rps": median(float(x["replicas_per_success"]) for x in grp),
+                "p99": bootstrap_median_ci([float(x["p99_us"]) / 1000.0 for x in grp]),
+            }
+
+        def curve(labels):
+            pts = []
+            for lb in labels:
+                if lb in med_stats:
+                    pts.append((med_stats[lb]["rps"], med_stats[lb]["p99"]["med"], lb))
+            return sorted(pts)
+
+        fix_curve = curve(["lb", "fix-d23", "fix-d17", "fix-d13", "fix-p90", "fix-p75"])
+        rc_curve = curve(["lb", "ratecap-10", "ratecap-20", "ratecap-35"])
+        sr_labels = ["singler-iter-10", "singler-iter-20", "singler-iter-35"]
+        sr_curve = curve(["lb"] + sr_labels) if any(l in med_stats for l in sr_labels) else []
+
+        # Nearest matched Fixed & SingleR point to RateCap(.20) and Bud(4,4) within +-tol
+        direct_matches = {}
+        for anchor in ("ratecap-20", "bud-4-4"):
+            if anchor not in med_stats:
+                continue
+            c_anchor = med_stats[anchor]["rps"]
+            candidates = {}
+            for fam, f_lbls in (
+                ("fixed", ["fix-p75", "fix-p90", "fix-d13", "fix-d17", "fix-d23"]),
+                ("ratecap", ["ratecap-10", "ratecap-20", "ratecap-35"]),
+                ("singler_iter", sr_labels),
+                ("budget", ["bud-2-1", "bud-4-4"]),
+                ("adaptive", ["adapt-13", "adapt-bud-4-4"]),
+            ):
+                within = [
+                    (abs(med_stats[l]["rps"] - c_anchor), l)
+                    for l in f_lbls if l in med_stats and abs(med_stats[l]["rps"] - c_anchor) <= tol
+                ]
+                if within:
+                    _, best_l = min(within)
+                    ci_diff = paired_pct_ci(lbl_map[best_l], lbl_map[anchor], "p99_us")
+                    candidates[fam] = {
+                        "label": best_l,
+                        "rps": round(med_stats[best_l]["rps"], 4),
+                        "p99_ms": round(med_stats[best_l]["p99"]["med"], 2),
+                        "ci95": [round(med_stats[best_l]["p99"]["lo"], 2), round(med_stats[best_l]["p99"]["hi"], 2)],
+                        "vs_anchor_paired_pct": {
+                            "med": round(ci_diff["med"], 2),
+                            "lo": round(ci_diff["lo"], 2),
+                            "hi": round(ci_diff["hi"], 2),
+                        },
+                    }
+            direct_matches[anchor] = {
+                "anchor_rps": round(c_anchor, 4),
+                "anchor_p99_ms": round(med_stats[anchor]["p99"]["med"], 2),
+                "within_tol": candidates,
+                "interp_fixed_p99_ms": round(interp_frontier(fix_curve, c_anchor), 2)
+                if interp_frontier(fix_curve, c_anchor) is not None else None,
+                "interp_ratecap_p99_ms": round(interp_frontier(rc_curve, c_anchor), 2)
+                if interp_frontier(rc_curve, c_anchor) is not None else None,
+                "interp_singler_p99_ms": round(interp_frontier(sr_curve, c_anchor), 2)
+                if (sr_curve and interp_frontier(sr_curve, c_anchor) is not None) else None,
+            }
+
+        grid = {}
+        for tgt in (1.10, 1.20):
+            grid[f"{tgt:.2f}"] = {
+                "fixed_p99_ms": round(interp_frontier(fix_curve, tgt), 2)
+                if interp_frontier(fix_curve, tgt) is not None else None,
+                "ratecap_p99_ms": round(interp_frontier(rc_curve, tgt), 2)
+                if interp_frontier(rc_curve, tgt) is not None else None,
+                "singler_p99_ms": round(interp_frontier(sr_curve, tgt), 2)
+                if (sr_curve and interp_frontier(sr_curve, tgt) is not None) else None,
+            }
+        report[f"{scen}|{rate}"] = {"matches": direct_matches, "interpolated_grid": grid}
+    return report
+
+
 def summarize_suite(rows):
     grouped = defaultdict(list)
     for r in rows:
@@ -146,16 +254,24 @@ def main():
     p.add_argument("--out-json", type=Path, default=Path("results/conf-digest/analysis_report.json"))
     args = p.parse_args()
 
-    report = {"suites": {}, "analytic_model": {}}
+    report = {"suites": {}, "analytic_model": {}, "matched_cost_h1": {}}
+    steady_rows, singler_rows = [], []
     for name in ("conf-16g-steady", "conf-16g-overload", "conf-16g-stall",
                  "conf-16g-burst", "conf-16g-cancel", "conf-16g-rw70",
-                 "conf-16g-trace", "conf-nvme", "probe-cap-v1", "probe-stall-v1"):
+                 "conf-16g-trace", "conf-16g-ablation", "conf-16g-singler",
+                 "conf-nvme", "conf-nvme-audit", "probe-cap-v1", "probe-stall-v1"):
         csv_p = args.digest / f"{name}-summary.csv"
         if csv_p.is_file():
             rows = read_summary(csv_p)
             report["suites"][name] = summarize_suite(rows)
             if name == "conf-16g-overload":
                 report["analytic_model"] = fit_overload_analytic_model(rows)
+            elif name == "conf-16g-steady":
+                steady_rows = rows
+            elif name == "conf-16g-singler":
+                singler_rows = rows
+    if steady_rows:
+        report["matched_cost_h1"] = matched_cost_summary(steady_rows, singler_rows)
 
     args.out_json.parent.mkdir(parents=True, exist_ok=True)
     args.out_json.write_text(json.dumps(report, indent=2) + "\n")

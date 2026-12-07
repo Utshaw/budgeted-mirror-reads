@@ -177,6 +177,48 @@ class ConferenceToolsTest(unittest.TestCase):
         self.assertEqual(nv_names["fix-d13-nvme"]["delay_us"], nv_names["bud-4-4-nvme"]["delay_us"])
         self.assertEqual(nv_names["early-4-4-nvme"]["delay_us"], nv_names["bud-4-4-nvme"]["delay_us"])
 
+    def test_step3_primary_cdf_and_matched_cost(self):
+        from types import SimpleNamespace
+        from analyze_conference import interp_frontier, matched_cost_summary
+        from solve_singler import load_primary_samples_us
+        from study_suite import suite_plan
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pre = Path(tmp) / "sr"
+            with open(f"{pre}-logical.csv", "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["id", "offset", "start_ns", "end_ns", "drained_ns", "winner",
+                            "issued", "permit", "admitted_ns", "is_write", "delay_us"])
+                w.writerow([0, 0, 0, 10_000_000, 30_000_000, 1, 2, 0, 0, 0, 5000])
+                w.writerow([1, 4096, 1_000_000, 9_000_000, 9_000_000, 0, 2, 0, 1_000_000, 1, 0])
+            with open(f"{pre}-replica.csv", "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["id", "attempt", "disk", "start_ns", "end_ns", "result", "valid",
+                            "winner", "permits_at_submit", "permits_after_completion", "canceled"])
+                w.writerow([0, 1, 0, 0, 30_000_000, BLOCK, 1, 0, 0, 0, 0])
+                w.writerow([0, 2, 1, 5_000_000, 10_000_000, BLOCK, 1, 1, 0, 0, 0])
+                w.writerow([1, 1, 0, 1_000_000, 8_000_000, BLOCK, 1, 0, 0, 0, 0])
+                w.writerow([1, 2, 1, 1_000_000, 9_000_000, BLOCK, 1, 1, 0, 0, 0])
+            pri = load_primary_samples_us([pre])
+            self.assertEqual(pri, [30000.0])
+
+        self.assertAlmostEqual(interp_frontier([(1.0, 100.0, "lb"), (1.2, 60.0, "fx")], 1.1), 80.0)
+        self.assertIsNone(interp_frontier([(1.0, 100.0, "lb"), (1.1, 80.0, "fx")], 1.25))
+
+        cal = {"combined_lb_iops": 496, "p75_us": 16600, "p90_us": 23356, "p95_us": 28596}
+        sr_args = SimpleNamespace(suite="singler-audit", rates=None, scenarios=None, base_rate=350, p90_us=9566)
+        rates, scens, cfgs = suite_plan(sr_args, cal)
+        self.assertEqual(rates, [round(496 * 0.40), round(496 * 0.72)])
+        self.assertEqual(scens, ["a", "both"])
+        self.assertEqual([c["name"] for c in cfgs], ["singler-iter-10", "singler-iter-20", "singler-iter-35"])
+
+        rep = matched_cost_summary([
+            {"scenario": "both", "rate": "198", "label": "lb", "repeat": "0", "replicas_per_success": "1.0", "p99_us": "100000"},
+            {"scenario": "both", "rate": "198", "label": "ratecap-20", "repeat": "0", "replicas_per_success": "1.20", "p99_us": "103400"},
+            {"scenario": "both", "rate": "198", "label": "fix-d17", "repeat": "0", "replicas_per_success": "1.198", "p99_us": "79800"},
+        ])
+        self.assertEqual(rep["both|198"]["matches"]["ratecap-20"]["within_tol"]["fixed"]["label"], "fix-d17")
+
 
 if __name__ == "__main__":
     unittest.main()
