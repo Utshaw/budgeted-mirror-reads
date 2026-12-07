@@ -14,10 +14,10 @@ Table~\ref{tab:related} situates our study relative to mirror schedulers, distri
 \caption{Comparison of Tail-Tolerance and Mirrored-Read Approaches}
 \label{tab:related}
 \scriptsize
-\setlength{\tabcolsep}{2.5pt}
+\setlength{\tabcolsep}{1.3pt}
 \begin{tabular}{@{}lccccl@{}}
 \toprule
-Approach & Device Support & Rate/Dup.\ Control & Residual Losers & Eval.\ on HDDs & Key Insight \\
+Approach & Device Support & Rate/Dup. & Residual Losers & HDD Eval. & Key Insight \\
 \midrule
 Dispatch routing (\texttt{md} \texttt{raid1.c})~\cite{bitton1988disk,thomasian2008reliability,linux_md_raid1} & No & N/A & N/A & Yes & Shortest-queue / seek routing; no rescue after submit \\
 Hedged requests~\cite{dean2013tail,vulimiri2013low} & No & Optional rate cap & Unbounded w/o cancel & No & Backup after $\Delta$; Vulimiri models non-cancellable work \\

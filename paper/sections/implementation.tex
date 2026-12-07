@@ -1,26 +1,6 @@
-\section{Implementation}
+\section{Implementation and Experimental Platform}
 \label{sec:implementation}
 
-The prototype (\texttt{mirror.cpp} and \texttt{policies/}) uses Linux \texttt{io\_uring}~\cite{axboe2019io_uring} and \texttt{O\_DIRECT} 4~KiB reads across two identical 512~MiB files.
+\textbf{Platform and storage setups.} Experiments ran on Ubuntu~24.04.5~LTS (Linux kernel~7.0.0-44-generic, x86-64, Intel Core~i7-9700) using GCC~13.3 (\texttt{-O2}) and \texttt{liburing}~2.5. Our mirrored HDD array pairs two identical 1~TB SATA HDDs (\texttt{WDC WD10EZEX-75WN4A0}, \texttt{/dev/sda2} and \texttt{/dev/sdb2}, \texttt{ntfs3}, \texttt{mq-deadline}, hardware queue depth~32) on separate ATA ports. To eliminate small-file HDD DRAM cache bias and narrow seek spans, our primary evaluation expands working sets 32$\times$ from 512~MiB to verified \textbf{16~GiB} replica files plus 8~GiB interference files. To test H3 across distinct media, we run an \texttt{ext4} contrast on a Samsung SSD~970~EVO~500~GB NVMe drive (1~GiB files, background noise depth~16) alongside 512~MiB HDD runs.
 
-\textbf{Buffer ownership.} Each replica submission owns an inline 4~KiB aligned buffer that remains untouched until its completion queue entry (CQE) is reaped, ensuring in-flight losers never corrupt freed memory. Each completion validates the payload against the deterministic block-index byte pattern; the first valid replica finishes the logical request.
-
-\textbf{Event loop and permit tracking.} A single-threaded event loop schedules paced arrivals, timer wakeups, and CQE reaping, measuring latency from scheduled arrival to logical completion under a 32-read physical cap. Requests carry both an audit \texttt{permit} bit and an active \texttt{permit\_active} flag so \texttt{budget} frees permits only when pending hits zero, while \texttt{budget-early} frees them at logical completion (Fig.~\ref{fig:algo}).
-
-\begin{figure}[t]
-\centering
-\fbox{\begin{minipage}{0.95\columnwidth}
-\footnotesize
-\textbf{On hedge timer due} for pending request $r$ (attempts $= 1$):\\
-1:\ \textbf{if} \texttt{io\_uring\_peek\_cqe()} finds a ready completion \textbf{then} reap first\\
-2:\ $alt \gets 1 - r.\text{primary\_disk}$\\
-3:\ \textbf{if} $\text{permits} < P$ \textbf{and} ($T = 0$ \textbf{or} $\text{outstanding}[alt] < T$) \textbf{then}\\
-4:\ \quad $\text{permits} \gets \text{permits} + 1$; mark $r.\text{permit\_active}$; submit on $alt$\\[2pt]
-\textbf{On CQE completion} for replica of request $r$:\\
-5:\ decrement $r.\text{pending}$ and $\text{outstanding}[\text{disk}]$\\
-6:\ \textbf{if} valid \textbf{and} $r$ not yet complete \textbf{then} return answer; \textbf{if} \texttt{early} free permit\\
-7:\ \textbf{if} $r.\text{pending} = 0$ \textbf{and} $r.\text{permit\_active}$ \textbf{then} free permit
-\end{minipage}}
-\caption{\textbf{Budgeted hedge gating and permit release.} Checking ready CQEs avoids racing with a completed primary; \texttt{budget} releases permits on line~7, whereas \texttt{budget-early} releases at line~6.}
-\label{fig:algo}
-\end{figure}
+\textbf{Workloads and metrics.} All policies receive identical deterministic arrival timestamps, 4~KiB block offsets, and read/write sequences per seed. Background contention uses concurrent \texttt{O\_DIRECT} \texttt{preadv} threads (2 per stressed disk in steady/overload runs; 4 per disk during [6,12]~s stall bursts). Beyond steady periodic arrivals, we evaluate: (i) \emph{overload} sweeps (45\%--106\% of measured 16~GiB capacity \CalOneSixMax{}~reads/s), (ii) \emph{bursty} arrivals (694~reads/s bursts for 1.5~s every 5~s atop 322~reads/s base), (iii) \emph{stall-recovery} traces (quiet 0--6~s, dual-disk burst 6--12~s, recovery 12--20~s at 422~reads/s), (iv) \emph{mixed 70/30 read/write} where writes dispatch synchronously to both mirrors, and (v) a \emph{locality+sequential+20\%W trace} (75\% Pareto hot-10\% accesses, 20\% 4--16-block sequential runs). We report 10-repetition medians with 5,000-sample percentile bootstrap 95\% confidence intervals (brackets), $p_{99.9}$, sustained goodput, replicas per logical success, max peak losers ($L_{\max}$), and time-weighted residual-loser 99th percentile ($L_{p99}$).

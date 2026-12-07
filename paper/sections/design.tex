@@ -1,24 +1,29 @@
-\section{Design}
+\section{Study Design and Analytic Model}
 \label{sec:design}
 
-Our prototype models a read-only mirrored storage layer with logical concurrency depth~8 and a shared foreground physical cap of 32 in-flight operations.
+Our architecture pairs a single-threaded C++20 \texttt{io\_uring} storage engine (\texttt{mirror.cpp}) with modular hedge policies (\texttt{policies/}), a microbenchmark probe (\texttt{cancel\_probe.cpp}), and a fast deterministic pattern initializer (\texttt{prep\_fast.cpp}). Unless noted, experiments use logical concurrency depth~16 (physical ring cap~64) and a 128-read pre-clock warmup across both disks.
 
-\subsection{Read Policies}
-Five policies share an identical admission and verification path:
+\subsection{Policy Suite}
+Ten policies share an identical admission, arrival-trace, and 4~KiB payload-verification path:
 \begin{itemize}
-    \item \textbf{Round-robin / Less-busy-first:} Dispatch-only baselines routing request $i$ to $i \bmod 2$ or the drive with fewer outstanding foreground reads (alternating on ties).
-    \item \textbf{Fixed-delay hedging:} Selects primary via less-busy-first and dispatches one unmetered hedge to the alternate drive if still pending after $\Delta$.
-    \item \textbf{Budget-limited (permit-until-drain):} Issues a hedge past $\Delta$ only if active permits $< P \in \{1,2,4\}$ and alternate outstanding reads $< T$ ($T \in \{1,2,4\}$, or $T{=}0$ to disable), holding each permit until both attempts drain.
-    \item \textbf{Budget-early (ablation):} Identical admission gate to \texttt{budget}, but releases the permit upon logical completion while the losing attempt remains in flight.
+    \item \textbf{Dispatch-only baselines:} \texttt{round-robin} ($i \bmod 2$) and \texttt{less-busy} (minimum foreground outstanding reads on Disk~0 vs.\ Disk~1, alternating ties).
+    \item \textbf{Fixed-delay ($\Delta$ sweep):} Picks primary via \texttt{less-busy}; after $\Delta \in \{p_{75}, p_{90}, 1.3p_{90}, 1.7p_{90}, 2.3p_{90}\}$, issues one backup to the alternate drive.
+    \item \textbf{SingleR~\cite{kaler2017optimal}:} Delayed probabilistic reissue solved offline over empirical calibration samples (\texttt{solve\_singler.py}) for optimal threshold $d^*$ and reissue probability $q^*$ under target extra-load budget $\beta \in \{0.10, 0.20, 0.35\}$.
+    \item \textbf{Finagle Rate-Cap~\cite{finagle_methodbuilder,grpc_a6_retries}:} Stateless token bucket crediting $\beta \in \{0.10, 0.20, 0.35\}$ tokens per read (burst cap~10) and deducting 1.0 token when $\Delta{=}p_{90}$ expires.
+    \item \textbf{Budget-limited (permit-until-drain):} Issues a hedge past $\Delta$ only if active permits $< P \in \{2,4\}$ and alternate outstanding foreground reads $< T \in \{1,4,0\}$. Permits stay held across the cleanup gap until both attempts finish (\texttt{pending==0}), bounding concurrent residual losers to $L \le P$.
+    \item \textbf{Budget-early (ablation):} Identical $(P,T,\Delta)$ gate, but releases the permit at logical completion while the losing replica remains active in hardware.
+    \item \textbf{Adaptive-\boldmath$\Delta$ and Adaptive-Budget:} Tracks a 256-sample sliding window of valid primary replica completions and updates $\Delta(t) = \text{clamp}(k \cdot \hat{p}_{90}, \Delta_{\min}, \Delta_{\max})$ ($k{=}1.3$), standalone (\texttt{adapt-13}) or guarded by drain-accounted $(P{=}4,T{=}4)$ (\texttt{adapt-bud-4-4}).
+    \item \textbf{Cancellation variants:} Submits \texttt{io\_uring\_prep\_cancel} on losing replicas upon logical win, either with default \texttt{O\_DIRECT} submission (\texttt{fixed-cancel}, \texttt{budget-cancel}) or with \texttt{IOSQE\_ASYNC} (\texttt{fix-async-can}).
 \end{itemize}
 
-\subsection{Permit-Until-Drain Lifecycle}
-\label{sec:permit-until-drain}
-Because SATA HDD reads already dispatched to hardware are not cancelled upon logical completion, lingering \emph{loser} reads still consume queue slots. Holding each permit until the pending count reaches zero guarantees that at most $P$ hedged losers remain in flight beyond budget boundaries. Fig.~\ref{fig:lifecycle} traces logical request~25 from run \texttt{rate120-a-r0-budget-9566-2-1}: admitted at 208.452~ms to Drive~A (208.459~ms), its $\Delta{=}9.566$~ms timer expires at 218.018~ms while Request~26 occupies Drive~B ($alt{=}1 \ge T$). Once Request~26 completes at 220.709~ms, Hedge~B issues at 220.721~ms, wins at 223.690~ms, and holds the permit across the 7.794~ms cleanup gap until Drive~A drains at 231.483~ms.
-
-\begin{figure}[t]
-    \centering
-    \includegraphics[width=\linewidth]{figures/fig2_lifecycle.pdf}
-    \caption{\textbf{Permit-until-drain lifecycle for request~25.} Primary Drive~A, hedge Drive~B, and held permit in \texttt{rate120-a-r0-budget-9566-2-1}. Waiting past Request~26 enforces $alt{<}1$; the permit stays held across the 7.794~ms cleanup gap until Drive~A drains.}
-    \label{fig:lifecycle}
-\end{figure}
+\subsection{Analytic Model of Saturation and Collapse}
+\label{sec:analytic}
+Let $C_{\text{single}}$ denote the sustained dual-drive physical capacity under single reads (\texttt{less-busy}). Under hedging at offered arrival rate $\lambda$, each logical read generates $A(\lambda) \ge 1$ physical replica reads ($A \approx 1 + P(L_{\text{pri}} > \Delta) \cdot g_{\text{gate}}$). Deeper concurrent queues allow Linux \texttt{mq-deadline} elevator sorting to reduce mean HDD seek distance, increasing sustainable raw physical IOPS modestly with excess load factor $(A - 1)$ as $\mu_{\text{rep}}(A) = C_{\text{single}}\bigl(1 + \alpha(A - 1)\bigr)$, where $\alpha \ge 0$ captures elevator merging. Because physical work per logical read still scales as $A$, the sustainable logical collapse threshold drops inversely with amplification:
+\begin{equation}
+\begin{aligned}
+\lambda_{\text{crit}}(A) &= \frac{C_{\text{single}}\bigl(1 + \alpha(A - 1)\bigr)}{A}, \\
+\hat{G}(\lambda) &= \min\bigl(\lambda,\ \lambda_{\text{crit}}(A)\bigr).
+\end{aligned}
+\label{eq:collapse}
+\end{equation}
+Any policy that maintains $A > 1$ under load—whether unbounded fixed-delay ($A \approx 1.68$) or a stateless rate cap ($A = 1 + \beta = 1.20$)—lowers $\lambda_{\text{crit}}$ strictly below $C_{\text{single}}$, triggering a metastable feedback loop~\cite{bronson2021metastable} once $\lambda > \lambda_{\text{crit}}$: queue growth pushes more reads past $\Delta$, sustaining high $A$ and elevated $L$ even after transient bursts subside. By contrast, when queue threshold $T$ throttles hedging ($g_{\text{gate}} \to 0$ as alternate queue depth approaches $T$), $A(\lambda) \to 1$, keeping $\lambda_{\text{crit}} \approx C_{\text{single}}$ and preventing overload collapse.

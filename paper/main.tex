@@ -39,16 +39,16 @@ sw797s@MissouriState.edu}
 }
 \fi
 
-\IEEEaftertitletext{\vspace{-1.0\baselineskip}}
+\IEEEaftertitletext{\vspace{-0.8\baselineskip}}
 
 \maketitle
 
 \begin{abstract}
-Mirrored hard disk drives (RAID-1) let storage layers mask tail-latency spikes by hedging slow reads to the alternate disk after a delay $\Delta$, at the cost of extra disk I/O and lingering losing requests. We evaluate delay tuning alongside an active-pair concurrency budget ($P$) and an alternate-drive queue threshold ($T$) in a C++20 Linux \texttt{io\_uring} prototype across a unified \TotalRuns{}-run native suite (\RateLow{}/\RateHigh{}~reads/s). At $\Delta{=}9.566$~ms ($p_{90}$), $P{=}2, T{=}1$ cuts light-load single-drive p99 by \RedLightA\%--\RedLightB\% at 1.136--1.137$\times$ replicas versus 1.297--1.307$\times$ for fixed-delay. However, equal-cost $\Delta$ sweeps reveal that raising fixed-delay $\Delta$ to 16--22~ms matches light single-drive efficiency (24.31~ms at 1.112$\times$) and strictly outperforms $p_{90}$-gated budgeting under dual-drive contention (43.22~ms vs.\ 50.11~ms at $\sim$1.19$\times$ replicas). Thus, delay tuning provides most of the Pareto gain, whereas holding permits until both reads drain contributes strict residual-loser bounding ($L \le P$ vs.\ 4--9 for fixed-delay steady runs and up to \EarlyTrMaxLos{} under transition early release).
+Hedging slow reads on mirrored disks (RAID-1) masks hardware and interference stalls after a delay $\Delta$, but uncancelled losing reads linger in SATA queues and risk duplicate saturation. Through \ConfTotalRuns{} Linux \texttt{io\_uring} benchmark runs (\ConfTotalLogical{} logical operations, \ConfTotalGB{}~GB) across 16~GiB HDD spans, 512~MiB HDD spans, and an NVMe SSD contrast, we show that delay tuning and bounded-loser concurrency guards solve distinct problems. Under steady light and moderate contention, tuning fixed $\Delta$ (1.7--2.3$\times p_{90}$) or online adaptive percentiles tracks the equal-cost Pareto frontier and beats Finagle-style rate capping by 24.4\% (79.8 vs.\ 103.4~ms p99 at 1.20$\times$ cost), whereas open-loop SingleR policies degrade under shifted load. Near saturation (92\% capacity), however, unbounded fixed-delay, early permit release, and rate-capped hedging suffer metastable queue collapse (445.7--2,519.1~ms p99, up to 37 residual losers, and $-$17.7\% goodput), while holding permits until both attempts drain ($L \le P$) keeps p99 at 129.1~ms at 1.001$\times$ overhead—and even cuts clean NVMe p99 by 57\% (0.58 to 0.25~ms). An analytical saturation model matches measured goodput with $R^2{=}\ModelRsq{}$.
 \end{abstract}
 
 \begin{IEEEkeywords}
-mirrored disks, hedged requests, tail latency, \texttt{io\_uring}, storage systems
+mirrored disks, hedged requests, tail latency, metastable collapse, \texttt{io\_uring}, storage systems
 \end{IEEEkeywords}
 
 \input{sections/intro}
@@ -64,7 +64,7 @@ mirrored disks, hedged requests, tail latency, \texttt{io\_uring}, storage syste
 \onecolumn\twocolumn
 \raggedbottom
 {\interlinepenalty=10000
-\IEEEtriggeratref{8}
+\IEEEtriggeratref{10}
 \bibliographystyle{IEEEtran}
 \bibliography{references}}
 

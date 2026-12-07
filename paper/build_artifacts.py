@@ -1,819 +1,678 @@
 #!/usr/bin/env python3
-"""Generate verified LaTeX metrics/tables and vector figures from unified 10s x 5 runs."""
+"""Generate publication-quality conference figures (fig1..fig6), bootstrap-validated
+LaTeX tables, and generated_metrics.tex directly from results/conf-digest/."""
 import csv
 import json
 import math
-import os
-import statistics
-from collections import defaultdict
 from pathlib import Path
+from statistics import median
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from analyze_conference import bootstrap_median_ci, paired_pct_ci, read_summary
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-REPO = Path(__file__).resolve().parent.parent
-DATA = REPO / "results" / "m4-unified-10s-r5"
-PAPER = REPO / "paper"
-FIG_DIR = PAPER / "figures"
-FIG_DIR.mkdir(parents=True, exist_ok=True)
-
-SUMMARY = list(csv.DictReader((DATA / "summary.csv").open(newline="")))
-PHASES = list(csv.DictReader((DATA / "transition-phases.csv").open(newline="")))
-ENV = json.loads((DATA / "environment.json").read_text())
-CAL_SUM = list(csv.DictReader((DATA / "calibration" / "summary.csv").open(newline="")))
-CAL_HEDGE = list(csv.DictReader((DATA / "calibration" / "hedge-candidates.csv").open(newline="")))
+DIGEST = ROOT / "results" / "conf-digest"
+OUT_DIR = Path(__file__).resolve().parent
+FIG_DIR = OUT_DIR / "figures"
 
 plt.rcParams.update({
-    "font.family": "sans-serif",
-    "font.sans-serif": ["DejaVu Sans", "Arial", "Helvetica"],
-    "font.size": 7.5,
-    "axes.titlesize": 8.0,
-    "axes.labelsize": 7.5,
-    "xtick.labelsize": 6.8,
-    "ytick.labelsize": 6.8,
-    "legend.fontsize": 6.4,
-    "axes.linewidth": 0.6,
+    "font.family": "serif",
+    "font.size": 8.5,
+    "axes.titlesize": 9.0,
+    "axes.labelsize": 8.5,
+    "xtick.labelsize": 7.8,
+    "ytick.labelsize": 7.8,
+    "legend.fontsize": 7.5,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "figure.dpi": 300,
     "pdf.fonttype": 42,
     "ps.fonttype": 42,
 })
 
-# Okabe-Ito color-blind-safe palette
-C_RR = "#7F7F7F"
-C_LB = "#0072B2"
-C_FIX = "#D55E00"
-C_BUD2 = "#009E73"
-C_BUD4 = "#E69F00"
-C_PURP = "#CC79A7"
-
-GROUPS = defaultdict(list)
-for row in SUMMARY:
-    key = (
-        int(row["offered_reads_per_sec"]),
-        row["interference"],
-        row["mode"],
-        int(row["delay_us"]),
-        int(row["permit_limit"]),
-        int(row["threshold"]),
-    )
-    GROUPS[key].append(row)
-
-RUN_MAP = {r["case"]: r for r in SUMMARY}
-PHASE_GROUPS = defaultdict(list)
-for p in PHASES:
-    r = RUN_MAP[p["case"]]
-    key = (
-        p["phase_at_arrival"],
-        r["mode"],
-        int(r["delay_us"]),
-        int(r["permit_limit"]),
-        int(r["threshold"]),
-    )
-    PHASE_GROUPS[key].append(p)
+# Colorblind-safe Okabe-Ito palette
+C_GRAY = "#5a636a"
+C_BLUE = "#0072B2"
+C_ORANGE = "#D55E00"
+C_GREEN = "#009E73"
+C_PURPLE = "#CC79A7"
+C_SKY = "#56B4E9"
+C_GOLD = "#E69F00"
+C_BLACK = "#1a1f24"
 
 
-def stat(rate, interf, mode, d, P, T):
-    rows = GROUPS[(rate, interf, mode, d, P, T)]
-    assert rows, f"Missing group {(rate, interf, mode, d, P, T)}"
-    p99 = [float(r["p99_us"]) / 1000.0 for r in rows]
-    rps = [float(r["replicas_per_success"]) for r in rows]
-    los = [int(r["peak_outstanding_losers"]) for r in rows]
-    c99 = [float(r["cleanup_p99_us"]) / 1000.0 for r in rows if r["cleanup_p99_us"] != "nan"]
-    return {
-        "p99": statistics.median(p99),
-        "p99_lo": min(p99),
-        "p99_hi": max(p99),
-        "rps": statistics.median(rps),
-        "rps_lo": min(rps),
-        "rps_hi": max(rps),
-        "los_med": statistics.median(los),
-        "los_max": max(los),
-        "c99": statistics.median(c99) if c99 else 0.0,
-    }
+def group_rows(rows):
+    by = {}
+    for r in rows:
+        k = (r["scenario"], int(r["rate"]), r["label"])
+        by.setdefault(k, []).append(r)
+    return by
 
 
-def pstat(phase, mode, d, P, T):
-    rows = PHASE_GROUPS[(phase, mode, d, P, T)]
-    assert rows, f"Missing phase group {(phase, mode, d, P, T)}"
-    p99 = [float(r["p99_us"]) / 1000.0 for r in rows]
-    rps = [float(r["replicas_per_success"]) for r in rows]
-    los = [int(r["peak_outstanding_losers"]) for r in rows]
-    return {
-        "p99": statistics.median(p99),
-        "p99_lo": min(p99),
-        "p99_hi": max(p99),
-        "rps": statistics.median(rps),
-        "rps_lo": min(rps),
-        "rps_hi": max(rps),
-        "los_med": statistics.median(los),
-        "los_max": max(los),
-    }
+def med_ci(grp, field, scale=1.0):
+    ci = bootstrap_median_ci([float(r[field]) * scale for r in grp])
+    return ci["med"], ci["med"] - ci["lo"], ci["hi"] - ci["med"], ci
 
 
-def replay_case(case, P, T, delay_us):
-    folder = DATA / "runs" / case
-    with (folder / "run-logical.csv").open() as f:
-        logical = {int(r["id"]): r for r in csv.DictReader(f)}
-    with (folder / "run-replica.csv").open() as f:
-        replicas = list(csv.DictReader(f))
-    events = []
-    req_start_disk = {}
-    for rep in replicas:
-        rid, att, dsk = int(rep["id"]), int(rep["attempt"]), int(rep["disk"])
-        events.append((int(rep["start_ns"]), 0, "submit", (rid, att, dsk)))
-        events.append((int(rep["end_ns"]), 1, "complete", (rid, att, dsk)))
-        if att == 1:
-            req_start_disk[rid] = dsk
-            events.append((int(logical[rid]["admitted_ns"]) + delay_us * 1000, 2, "due", rid))
-    events.sort(key=lambda x: (x[0], x[1]))
-    outstanding = [0, 0]
-    pending = defaultdict(int)
-    finished = set()
-    permits = 0
-    has_permit = set()
-    issued = denied_p = denied_t = alt_wins = 0
-    for ts, _, kind, payload in events:
-        if kind == "submit":
-            rid, att, dsk = payload
-            outstanding[dsk] += 1
-            pending[rid] += 1
-            if att == 2:
-                issued += 1
-                if P > 0:
-                    permits += 1
-                    has_permit.add(rid)
-                if int(logical[rid]["winner"]) == dsk:
-                    alt_wins += 1
-        elif kind == "complete":
-            rid, att, dsk = payload
-            outstanding[dsk] -= 1
-            pending[rid] -= 1
-            if ts >= int(logical[rid]["end_ns"]):
-                finished.add(rid)
-            if pending[rid] == 0 and rid in has_permit:
-                permits -= 1
-                has_permit.remove(rid)
-        elif kind == "due":
-            rid = payload
-            if rid in finished or int(logical[rid]["end_ns"]) <= ts:
-                continue
-            if int(logical[rid]["issued"]) == 2:
-                continue
-            alt = 1 - req_start_disk[rid]
-            if P > 0 and permits >= P:
-                denied_p += 1
-            elif T > 0 and outstanding[alt] >= T:
-                denied_t += 1
-    return {
-        "issued": issued,
-        "denied_p": denied_p,
-        "denied_t": denied_t,
-        "win_pct": (100.0 * alt_wins / issued) if issued else 0.0,
-    }
-
-
-# ============================================================
-# Fig 1: Tradeoff Overview (120 & 240 reads/s) - Non-overlapping annotations
-# ============================================================
-def build_fig1():
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 2.35))
-    lbl_map = {"none": "None", "a": "A", "b": "B", "both": "AB"}
-
-    # Clean explicit annotation coordinates (text_x, text_y) using arrows where needed
-    pos_120 = {
-        ("less-busy", "none"): (0.975, 22.8),
-        ("less-busy", "a"): (0.975, 32.5),
-        ("less-busy", "b"): (0.975, 38.8),
-        ("less-busy", "both"): (0.975, 49.0),
-        ("fixed", "none"): (1.075, 13.0),
-        ("fixed", "a"): (1.355, 25.0),
-        ("fixed", "b"): (1.295, 18.0),
-        ("fixed", "both"): (1.560, 28.5),
-        ("budget", "none"): (1.020, 6.2),
-        ("budget", "a"): (1.168, 28.0),
-        ("budget", "b"): (1.168, 20.0),
-        ("budget", "both"): (1.195, 43.2),
-    }
-    pos_240 = {
-        ("less-busy", "none"): (0.975, 11.2),
-        ("less-busy", "a"): (0.975, 37.5),
-        ("less-busy", "b"): (0.975, 44.5),
-        ("less-busy", "both"): (0.975, 62.5),
-        ("fixed", "none"): (1.345, 20.0),
-        ("fixed", "a"): (1.545, 30.8),
-        ("fixed", "b"): (1.490, 21.8),
-        ("fixed", "both"): (1.565, 43.5),
-        ("budget", "none"): (1.055, 45.2),
-        ("budget", "a"): (1.125, 37.2),
-        ("budget", "b"): (1.125, 28.0),
-        ("budget", "both"): (1.080, 59.0),
-    }
-
-    for ax, rate, title, pmap in [
-        (ax1, 120, "120 reads/s (Light Load)", pos_120),
-        (ax2, 240, "240 reads/s (Moderate Load)", pos_240),
-    ]:
-        for mode, P, T, label, col, mk in [
-            ("less-busy", 0, 0, "Less-Busy", C_LB, "o"),
-            ("fixed", 0, 0, r"Fixed-Delay ($\Delta=p_{90}$)", C_FIX, "^"),
-            ("budget", 2, 1, r"Budget ($P=2, T=1$)", C_BUD2, "s"),
-        ]:
-            xs, ys = [], []
-            for interf in ("none", "a", "b", "both"):
-                m = stat(rate, interf, mode, 9566 if mode != "less-busy" else 0, P, T)
-                xv, yv = m["rps"], m["p99"]
-                xs.append(xv)
-                ys.append(yv)
-                tx, ty = pmap[(mode, interf)]
-                ax.annotate(
-                    lbl_map[interf],
-                    xy=(xv, yv),
-                    xytext=(tx, ty),
-                    fontsize=6.2,
-                    color="#222222",
-                    ha="center",
-                    va="center",
-                    arrowprops=dict(arrowstyle="-", lw=0.45, color="#777777", shrinkA=1, shrinkB=2.5),
-                )
-            ax.scatter(xs, ys, color=col, marker=mk, s=34, label=label,
-                       edgecolor="black", linewidth=0.45, zorder=3)
-        ax.set_title(title, fontsize=8.0, pad=4)
-        ax.set_xlabel("Replica Reads per Success")
-        ax.set_xlim(0.93, 1.69)
-        ax.grid(True, linestyle=":", alpha=0.4, linewidth=0.5)
-
-    ax1.set_ylabel("Median p99 Latency (ms)")
-    ax1.set_ylim(4, 54)
-    ax2.set_ylim(6, 68)
-    ax1.legend(loc="upper right", frameon=True, framealpha=0.95, fontsize=6.4)
-    fig.tight_layout(pad=0.35)
-    fig.savefig(FIG_DIR / "fig1_tradeoff.pdf")
-    plt.close(fig)
-
-
-# ============================================================
-# Fig 2: Permit-Until-Drain Lifecycle for Request 25 (rate120-a-r0-budget-9566-2-1)
-# ============================================================
-def build_fig2():
-    fig, ax = plt.subplots(figsize=(3.45, 2.25))
-    # Request 25 from rate120-a-r0-budget-9566-2-1:
-    # adm=208.452, primary=208.459->231.483 (disk 0), due=218.018 (req 26 on disk 1: 216.788->220.709),
-    # hedge=220.721->223.690 (disk 1 wins), drain=231.483 (7.794 ms cleanup gap)
-    ax.barh(2.3, 231.483 - 208.459, left=208.459, height=0.32, color=C_LB, alpha=0.88, edgecolor="black", linewidth=0.5)
-    ax.barh(1.3, 223.690 - 220.721, left=220.721, height=0.32, color=C_BUD2, alpha=0.88, edgecolor="black", linewidth=0.5)
-    ax.barh(0.35, 231.483 - 220.721, left=220.721, height=0.32, color=C_BUD4, alpha=0.88, edgecolor="black", linewidth=0.5)
-
-    # Delta bracket above primary
-    ax.plot([208.452, 218.018], [2.82, 2.82], color="#444444", linewidth=0.9)
-    ax.plot([208.452, 208.452], [2.72, 2.92], color="#444444", linewidth=0.9)
-    ax.plot([218.018, 218.018], [2.72, 2.92], color="#444444", linewidth=0.9)
-    ax.text(213.235, 2.95, r"$\Delta = 9.566$ ms", fontsize=6.0, ha="center", va="bottom", color="#222222")
-
-    ax.axvline(218.018, color="#777777", linestyle=":", linewidth=0.8)
-    ax.axvline(223.690, color="#222222", linestyle="--", linewidth=0.8)
-    ax.axvline(231.483, color="#222222", linestyle="--", linewidth=0.8)
-    ax.axvspan(223.690, 231.483, color=C_FIX, alpha=0.14)
-
-    ax.text(208.459, 2.52, "208.459: Primary A", fontsize=5.8, ha="left", va="bottom")
-    ax.text(217.5, 1.72, r"218.018: $\Delta$ due" + "\n" + r"(blocked: $alt=1$)", fontsize=5.6, ha="right", va="center", color="#444444")
-    ax.text(220.2, 1.25, "220.721: Hedge B\n($P<2, alt<1$)", fontsize=5.6, ha="right", va="center", color="#005A40")
-    ax.annotate("223.690: B wins\n(logical end)", xy=(223.690, 1.14), xytext=(227.6, 0.90),
-                fontsize=5.6, ha="center", va="top", color="#00664B", fontweight="bold",
-                arrowprops=dict(arrowstyle="->", lw=0.6, color="#00664B"))
-    ax.text(231.8, 2.3, "231.483:\nA drains\n(permit freed)", fontsize=5.6, ha="left", va="center", color="#A04000", fontweight="bold")
-    ax.annotate("7.794 ms gap\n(permit held)", xy=(227.5, 0.35), xytext=(219.8, 0.35),
-                fontsize=5.6, ha="right", va="center", color="#222222",
-                arrowprops=dict(arrowstyle="->", lw=0.6, color="#444444"))
-
-    ax.set_yticks([0.35, 1.3, 2.3])
-    ax.set_yticklabels(["Permit", "Drive B\n(Hedge)", "Drive A\n(Primary)"])
-    ax.set_xlim(207.2, 237.8)
-    ax.set_ylim(-0.05, 3.32)
-    ax.set_xlabel("Elapsed Run Time (ms)")
-    ax.grid(True, axis="x", linestyle=":", alpha=0.4, linewidth=0.5)
-    fig.tight_layout(pad=0.3)
-    fig.savefig(FIG_DIR / "fig2_lifecycle.pdf")
-    plt.close(fig)
-
-
-# ============================================================
-# Fig 3: Normalized Bars Across All 8 Steady Conditions (10s x 5)
-# ============================================================
-def build_fig3():
-    conds = [
-        (120, "none", "120\nNone"),
-        (120, "a", "120\nA"),
-        (120, "b", "120\nB"),
-        (120, "both", "120\nAB"),
-        (240, "none", "240\nNone"),
-        (240, "a", "240\nA"),
-        (240, "b", "240\nB"),
-        (240, "both", "240\nAB"),
-    ]
-    policies = [
-        ("Round-Robin", "round-robin", 0, 0, 0, C_RR),
-        ("Less-Busy", "less-busy", 0, 0, 0, C_LB),
-        (r"Fixed-Delay ($p_{90}$)", "fixed", 9566, 0, 0, C_FIX),
-        ("Budget ($P=2, T=1$)", "budget", 9566, 2, 1, C_BUD2),
-    ]
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 2.4))
-    x = np.arange(len(conds))
-    w = 0.2
-    cap_hi = 4.35
-
-    for i, (pname, mode, d, P, T, col) in enumerate(policies):
-        mp99, ep_lo, ep_hi = [], [], []
-        mrps, er_lo, er_hi = [], [], []
-        outlier_notes = []
-        for idx, (rate, interf, _) in enumerate(conds):
-            base = stat(rate, interf, "less-busy", 0, 0, 0)["p99"]
-            rows = GROUPS[(rate, interf, mode, d, P, T)]
-            np99 = [float(r["p99_us"]) / 1000.0 / base for r in rows]
-            nrps = [float(r["replicas_per_success"]) for r in rows]
-            med_p = statistics.median(np99)
-            med_r = statistics.median(nrps)
-            mp99.append(med_p)
-            ep_lo.append(med_p - min(np99))
-            raw_hi = max(np99)
-            if raw_hi > 4.6:  # Cap huge repeat-0 spike on 120-None RR visually with callout
-                ep_hi.append(max(0.0, cap_hi - med_p))
-                outlier_notes.append((idx + (i - 1.5) * w, raw_hi))
-            else:
-                ep_hi.append(raw_hi - med_p)
-            mrps.append(med_r)
-            er_lo.append(med_r - min(nrps))
-            er_hi.append(max(nrps) - med_r)
-
-        ax1.bar(x + (i - 1.5) * w, mp99, width=w, yerr=[ep_lo, ep_hi],
-                error_kw=dict(lw=0.6, capsize=1.5), label=pname, color=col, edgecolor="black", linewidth=0.35)
-        ax2.bar(x + (i - 1.5) * w, mrps, width=w, yerr=[er_lo, er_hi],
-                error_kw=dict(lw=0.6, capsize=1.5), label=pname, color=col, edgecolor="black", linewidth=0.35)
-        for ox, oval in outlier_notes:
-            ax1.text(ox + 0.08, cap_hi + 0.10, f"r0:{oval:.1f}x*", fontsize=5.6, ha="left", va="bottom", color="#444444")
-
-    ax1.axhline(1.0, color="#333333", linestyle="--", linewidth=0.7)
-    ax1.set_xticks(x)
-    ax1.set_xticklabels([c[2] for c in conds])
-    ax1.set_ylabel("Normalized p99 Latency\n(vs. Less-Busy = 1.0)")
-    ax1.set_ylim(0, 5.10)
-    ax1.grid(True, axis="y", linestyle=":", alpha=0.4, linewidth=0.5)
-    ax1.legend(loc="upper right", ncol=2, frameon=True, fontsize=6.0)
-
-    ax2.axhline(1.0, color="#333333", linestyle="--", linewidth=0.7)
-    ax2.set_xticks(x)
-    ax2.set_xticklabels([c[2] for c in conds])
-    ax2.set_ylabel("Replica Reads per Success")
-    ax2.set_ylim(0.90, 1.72)
-    ax2.grid(True, axis="y", linestyle=":", alpha=0.4, linewidth=0.5)
-
-    fig.tight_layout(pad=0.35)
-    fig.savefig(FIG_DIR / "fig3_normalized_bars.pdf")
-    plt.close(fig)
-
-
-# ============================================================
-# Fig 4: Mechanistic Hedge Breakdown (120-A and 240-AB, 10s x 5)
-# ============================================================
-def build_fig4():
-    cfgs = [
-        ("P=1", "budget", 1, 1),
-        ("P=2", "budget", 2, 1),
-        ("P=4", "budget", 4, 1),
-        ("Fix", "fixed", 0, 0),
-    ]
-    data_bd = {}
-    for cond_key, rate, interf in [("120-A", 120, "a"), ("240-AB", 240, "both")]:
-        for lbl, mode, P, T in cfgs:
-            rows = GROUPS[(rate, interf, mode, 9566, P, T)]
-            reps = [replay_case(r["case"], P, T, 9566) for r in rows]
-            data_bd[(cond_key, lbl)] = {
-                "issued": statistics.median(x["issued"] for x in reps),
-                "denied_p": statistics.median(x["denied_p"] for x in reps),
-                "denied_t": statistics.median(x["denied_t"] for x in reps),
-                "win_rate_pct": statistics.median(x["win_pct"] for x in reps),
-                "peak_losers": max(int(r["peak_outstanding_losers"]) for r in rows),
-            }
-
-    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(7.0, 2.15))
-    labels, iss, dp, dt, win, los = [], [], [], [], [], []
-    for cond_key in ("120-A", "240-AB"):
-        for lbl, _, _, _ in cfgs:
-            d = data_bd[(cond_key, lbl)]
-            labels.append(lbl)
-            iss.append(d["issued"])
-            dp.append(d["denied_p"])
-            dt.append(d["denied_t"])
-            win.append(d["win_rate_pct"])
-            los.append(d["peak_losers"])
-
-    xi = np.arange(len(labels))
-    w = 0.62
-    ax1.bar(xi, iss, width=w, color=C_BUD2, edgecolor="black", linewidth=0.4, label="Issued")
-    ax1.bar(xi, dp, bottom=iss, width=w, color=C_BUD4, edgecolor="black", linewidth=0.4, label="Denied (P)")
-    bot2 = [a + b for a, b in zip(iss, dp)]
-    ax1.bar(xi, dt, bottom=bot2, width=w, color=C_LB, edgecolor="black", linewidth=0.4, label="Denied (T)")
-    ax1.set_ylabel("Eligible Slow Requests")
-    ax1.set_ylim(0, 1750)
-    ax1.legend(loc="upper left", frameon=True, fontsize=6.0)
-
-    ax2.bar(xi, win, width=w, color=[C_BUD2]*3 + [C_FIX] + [C_BUD2]*3 + [C_FIX], edgecolor="black", linewidth=0.4)
-    ax2.set_ylabel("Hedge Win Rate (%)")
-    ax2.set_ylim(0, 68)
-
-    ax3.bar(xi, los, width=w, color=[C_BUD2]*3 + [C_FIX] + [C_BUD2]*3 + [C_FIX], edgecolor="black", linewidth=0.4)
-    ax3.set_ylabel("Max Peak Unfinished Losers")
-    ax3.set_ylim(0, 10.5)
-
-    for ax in (ax1, ax2, ax3):
-        ax.axvline(3.5, color="#555555", linestyle="--", linewidth=0.8)
-        ax.set_xticks(xi)
-        ax.set_xticklabels(labels, fontsize=6.2)
-        ax.grid(True, axis="y", linestyle=":", alpha=0.4, linewidth=0.5)
-        ax.text(1.5, -0.17, "120-A", transform=ax.get_xaxis_transform(), ha="center", va="top", fontsize=7.0, fontweight="bold")
-        ax.text(5.5, -0.17, "240-AB", transform=ax.get_xaxis_transform(), ha="center", va="top", fontsize=7.0, fontweight="bold")
-
-    fig.tight_layout(pad=0.35)
-    fig.savefig(FIG_DIR / "fig4_hedge_breakdown.pdf")
-    plt.close(fig)
-    return data_bd
-
-
-# ============================================================
-# Fig 5: Transition Time Series (10s x 5, 1.0s bins across 0..10s, transition at 5.0s)
-# ============================================================
-def build_fig5():
-    bins = np.arange(0.0, 10.0, 1.0)
-    centers = bins + 0.5
-    series = [
-        ("Less-Busy", "less-busy", 0, 0, 0, C_LB, "-"),
-        (r"Budget ($P=2, T=1$)", "budget", 9566, 2, 1, C_BUD2, "-"),
-        (r"Budget ($P=4, T=4$)", "budget", 9566, 4, 4, C_PURP, "-."),
-        (r"Budget ($P=2, T=0$)", "budget", 9566, 2, 0, C_BUD4, "--"),
-        (r"Fixed-Delay ($p_{90}$)", "fixed", 9566, 0, 0, C_FIX, ":"),
-    ]
-    fig, ax = plt.subplots(figsize=(3.45, 2.2))
-    for lbl, mode, d, P, T, col, ls in series:
-        rows = GROUPS[(240, "transition", mode, d, P, T)]
-        bin_mat = [[] for _ in bins]
-        for r in rows:
-            with (DATA / "runs" / r["case"] / "run-logical.csv").open() as f:
-                logical = list(csv.DictReader(f))
-            for bi, bstart in enumerate(bins):
-                lats = sorted(
-                    (int(lr["end_ns"]) - int(lr["start_ns"])) / 1e6
-                    for lr in logical
-                    if bstart <= int(lr["start_ns"]) / 1e9 < bstart + 1.0
-                )
-                bin_mat[bi].append(lats[math.ceil(0.95 * len(lats)) - 1])
-        meds = [statistics.median(b) for b in bin_mat]
-        los = [min(b) for b in bin_mat]
-        his = [max(b) for b in bin_mat]
-        ax.plot(centers, meds, color=col, linestyle=ls, linewidth=1.45, marker="o", markersize=2.6, label=lbl)
-        ax.fill_between(centers, los, his, color=col, alpha=0.11)
-
-    ax.axvline(5.0, color="#222222", linestyle="-.", linewidth=0.9)
-    ax.axvspan(0, 5.0, color="#F2F2F2", alpha=0.5, zorder=0)
-    ax.text(2.5, 53.5, "Phase 1: A only", fontsize=6.4, ha="center", color="#333333", fontweight="bold")
-    ax.text(7.5, 53.5, "Phase 2: Both A & B", fontsize=6.4, ha="center", color="#8B0000", fontweight="bold")
-    ax.set_xlabel("Scheduled Arrival Time (s)")
-    ax.set_ylabel("1 s Window p95 Latency (ms)")
-    ax.set_xlim(0.0, 10.0)
-    ax.set_ylim(0, 57.5)
-    ax.grid(True, linestyle=":", alpha=0.4, linewidth=0.5)
-    ax.legend(loc="upper left", bbox_to_anchor=(0.01, 0.90), frameon=True, framealpha=0.95, fontsize=5.7)
-    fig.tight_layout(pad=0.3)
-    fig.savefig(FIG_DIR / "fig5_transition_timeseries.pdf")
-    plt.close(fig)
-
-
-# ============================================================
-# Fig 6: Fair Equal-Cost Pareto Frontiers (Fixed Delta Sweep vs Budget P x T & Delta)
-# ============================================================
-def build_fig6():
+def build_fig1_steady_pareto(steady_g, out_path):
+    """Equal-cost steady-state Pareto frontier across all 5 mechanisms on 16 GiB."""
+    fig, axes = plt.subplots(2, 2, figsize=(7.6, 5.2), sharey=False)
     panels = [
-        (120, "a", "120 reads/s, Drive A"),
-        (120, "both", "120 reads/s, Both Drives"),
-        (240, "a", "240 reads/s, Drive A"),
-        (240, "both", "240 reads/s, Both Drives"),
+        (axes[0, 0], "a", 198, "198 reads/s, Drive A Busy (40% cap.)"),
+        (axes[0, 1], "both", 198, "198 reads/s, Both Drives Busy (40% cap.)"),
+        (axes[1, 0], "a", 357, "357 reads/s, Drive A Busy (72% cap.)"),
+        (axes[1, 1], "both", 357, "357 reads/s, Both Drives Busy (72% cap.)"),
     ]
-    fixed_delays = [8007, 9566, 10207, 12500, 16000, 22000]
-    dlbls = {8007: r"$p_{75}$", 9566: r"$p_{90}$", 10207: r"$p_{95}$", 12500: "12.5", 16000: "16", 22000: "22"}
+    fix_order = [("fix-p75", "p75"), ("fix-p90", "p90"), ("fix-d13", "1.3p90"),
+                 ("fix-d17", "1.7p90"), ("fix-d23", "2.3p90")]
+    sr_order = [("singler-10", "SR.10"), ("singler-20", "SR.20"), ("singler-35", "SR.35")]
+    rc_order = [("ratecap-10", "RC.10"), ("ratecap-20", "RC.20"), ("ratecap-35", "RC.35")]
 
-    fig, axes = plt.subplots(2, 2, figsize=(7.0, 3.15))
-    for ax, (rate, interf, title) in zip(axes.flat, panels):
-        # Less-busy horizontal dashed line + point
-        lb = stat(rate, interf, "less-busy", 0, 0, 0)
-        ax.axhline(lb["p99"], color=C_LB, linestyle="--", linewidth=0.9, alpha=0.75, label="Less-Busy baseline")
-        ax.scatter([lb["rps"]], [lb["p99"]], color=C_LB, marker="o", s=34, edgecolor="black", linewidth=0.5, zorder=5)
+    for ax, scen, rate, title in panels:
+        lb_g = steady_g[(scen, rate, "lb")]
+        lb_y, lb_lo, lb_hi, _ = med_ci(lb_g, "p99_us", 1e-3)
+        ax.axhline(lb_y, color=C_BLUE, ls="--", lw=1.0, alpha=0.75, zorder=1)
+        ax.scatter([1.0], [lb_y], color=C_BLUE, marker="o", s=38, zorder=4, label="Less-Busy (baseline)")
 
-        # Fixed-delay Delta sweep curve
-        fxs, fys = [], []
-        lbl_offs = {
-            8007: (-4, -10),
-            9566: (6, 6) if interf == "a" else (0, -10),
-            12500: (-10, -10) if rate == 120 and interf == "a" else (0, -10),
-            16000: (0, 6) if interf == "a" else (0, -10),
-            22000: (6, 4) if rate == 120 and interf == "a" else (0, -10),
-        }
-        for d in fixed_delays:
-            m = stat(rate, interf, "fixed", d, 0, 0)
-            fxs.append(m["rps"])
-            fys.append(m["p99"])
-            if d in lbl_offs:
-                ox, oy = lbl_offs[d]
-                ax.annotate(dlbls[d], (m["rps"], m["p99"]), xytext=(ox, oy),
-                            textcoords="offset points", ha="center", va="center",
-                            fontsize=5.5, color="#8A3000")
-        ax.plot(fxs, fys, color=C_FIX, marker="^", markersize=5.2, linewidth=1.4,
-                markeredgecolor="black", markeredgewidth=0.4, label=r"Fixed-Delay ($\Delta$ sweep)", zorder=4)
+        # Fixed Delta curve
+        fx_x, fx_y, fx_ex, fx_ey = [], [], [], []
+        for lbl, short in fix_order:
+            g = steady_g[(scen, rate, lbl)]
+            xm, xl, xh, _ = med_ci(g, "replicas_per_success")
+            ym, yl, yh, _ = med_ci(g, "p99_us", 1e-3)
+            fx_x.append(xm); fx_y.append(ym)
+            fx_ex.append((xl, xh)); fx_ey.append((yl, yh))
+        ax.plot(fx_x, fx_y, color=C_ORANGE, lw=1.4, zorder=3)
+        ax.errorbar(fx_x, fx_y, xerr=np.array(fx_ex).T, yerr=np.array(fx_ey).T,
+                    fmt="^", color=C_ORANGE, ms=5.5, elinewidth=0.9, capsize=2, zorder=4,
+                    label=r"Fixed-Delay ($\Delta$ sweep)")
+        # Selective non-overlapping annotations on Fixed endpoints/knee
+        for i, (_, short) in enumerate(fix_order):
+            if i == 1:
+                ax.annotate(short, (fx_x[i], fx_y[i]), textcoords="offset points",
+                            xytext=(4, 6), fontsize=6.5, color=C_ORANGE)
+            elif i == 3:
+                ox_f, oy_f = (
+                    (-30, -3) if (scen, rate) == ("a", 198)
+                    else (-12, -13) if (scen, rate) == ("both", 198)
+                    else (4, -10)
+                )
+                ax.annotate(short, (fx_x[i], fx_y[i]), textcoords="offset points",
+                            xytext=(ox_f, oy_f), fontsize=6.5, color=C_ORANGE)
+            elif i == 4:
+                ax.annotate(short, (fx_x[i], fx_y[i]), textcoords="offset points",
+                            xytext=(4, 5), fontsize=6.5, color=C_ORANGE)
 
-        # Budget P=2, T=1 across Delta
-        b21x = [stat(rate, interf, "budget", d, 2, 1)["rps"] for d in (8007, 9566, 10207, 12500)]
-        b21y = [stat(rate, interf, "budget", d, 2, 1)["p99"] for d in (8007, 9566, 10207, 12500)]
-        ax.plot(b21x, b21y, color=C_BUD2, marker="s", markersize=4.6, linewidth=1.1, linestyle="-",
-                markeredgecolor="black", markeredgewidth=0.4, label=r"Budget ($P=2, T=1$; $\Delta$ sweep)", zorder=4)
+        # SingleR points
+        sx, sy, sey = [], [], []
+        for lbl, _ in sr_order:
+            g = steady_g[(scen, rate, lbl)]
+            xm, _, _, _ = med_ci(g, "replicas_per_success")
+            ym, yl, yh, _ = med_ci(g, "p99_us", 1e-3)
+            sx.append(xm); sy.append(ym); sey.append((yl, yh))
+        ax.errorbar(sx, sy, yerr=np.array(sey).T, fmt="D", color=C_PURPLE, ms=4.5,
+                    elinewidth=0.8, capsize=2, alpha=0.88, zorder=4, label=r"SingleR ($d^*,q^*$)")
 
-        # Budget P=4, T=4 across Delta
-        b44x = [stat(rate, interf, "budget", d, 4, 4)["rps"] for d in (8007, 9566, 10207, 12500)]
-        b44y = [stat(rate, interf, "budget", d, 4, 4)["p99"] for d in (8007, 9566, 10207, 12500)]
-        ax.plot(b44x, b44y, color=C_PURP, marker="D", markersize=4.2, linewidth=1.1, linestyle="-.",
-                markeredgecolor="black", markeredgewidth=0.4, label=r"Budget ($P=4, T=4$; $\Delta$ sweep)", zorder=4)
+        # Finagle Rate-Cap
+        rx, ry, rey = [], [], []
+        for lbl, short in rc_order:
+            g = steady_g[(scen, rate, lbl)]
+            xm, _, _, _ = med_ci(g, "replicas_per_success")
+            ym, yl, yh, _ = med_ci(g, "p99_us", 1e-3)
+            rx.append(xm); ry.append(ym); rey.append((yl, yh))
+        ax.plot(rx, ry, color=C_SKY, ls=":", lw=1.2, zorder=3)
+        ax.errorbar(rx, ry, yerr=np.array(rey).T, fmt="s", color=C_SKY, ms=4.8,
+                    markeredgecolor="#1d5b79", elinewidth=0.9, capsize=2, zorder=4,
+                    label=r"Finagle Rate-Cap ($\beta\in\{.1,.2,.35\}$)")
 
-        # Highlight other Budget (P, T) points at p90
-        other_x, other_y = [], []
-        for P in (1, 2, 4):
-            for T in (1, 2, 4, 0):
-                if (P, T) in ((2, 1), (4, 4)):
-                    continue
-                m = stat(rate, interf, "budget", 9566, P, T)
-                other_x.append(m["rps"])
-                other_y.append(m["p99"])
-        ax.scatter(other_x, other_y, color=C_BUD4, marker="o", s=20, alpha=0.85,
-                   edgecolor="black", linewidth=0.35, label=r"Other Budget $(P,T)$ at $p_{90}$", zorder=3)
+        # Budget Drain (2,1) and (4,4)
+        for lbl, mk, lbl_txt, ox, oy in (
+            ("bud-2-1", "P", "Bud(2,1)", 4, 12 if (scen, rate) == ("a", 357) else 5),
+            ("bud-4-4", "o", "Bud(4,4)",
+             -14 if (scen, rate) == ("a", 198) else (6 if (scen, rate) == ("both", 198) else 5),
+             -14 if (scen, rate) == ("a", 198) else (5 if (scen, rate) == ("both", 198) else (7 if (scen, rate) == ("a", 357) else -5))),
+        ):
+            g = steady_g[(scen, rate, lbl)]
+            xm, xl, xh, _ = med_ci(g, "replicas_per_success")
+            ym, yl, yh, _ = med_ci(g, "p99_us", 1e-3)
+            ax.errorbar([xm], [ym], xerr=[[xl], [xh]], yerr=[[yl], [yh]],
+                        fmt=mk, color=C_GREEN, ms=6.2, markeredgecolor=C_BLACK,
+                        elinewidth=1.0, capsize=2.2, zorder=6,
+                        label="Drain Budget (2,1) & (4,4)" if lbl == "bud-4-4" else None)
+            ax.annotate(lbl_txt, (xm, ym), textcoords="offset points",
+                        xytext=(ox, oy), fontsize=6.5, fontweight="bold", color=C_GREEN)
 
-        all_y = fys + b21y + b44y + other_y + [lb["p99"]]
-        y_lo, y_hi = min(all_y), max(all_y)
-        span = y_hi - y_lo
-        ax.set_ylim(y_lo - 0.21 * span, y_hi + 0.09 * span)
-        ax.set_title(title, fontsize=7.8, pad=3)
-        ax.grid(True, linestyle=":", alpha=0.4, linewidth=0.5)
-        ax.set_xlim(0.96, 1.76)
+        # Adaptive
+        for lbl, mk, lbl_txt in (("adapt-13", "*", "Adapt"), ("adapt-bud-4-4", "v", "AdBud")):
+            g = steady_g[(scen, rate, lbl)]
+            xm, _, _, _ = med_ci(g, "replicas_per_success")
+            ym, yl, yh, _ = med_ci(g, "p99_us", 1e-3)
+            ax.errorbar([xm], [ym], yerr=[[yl], [yh]], fmt=mk, color=C_GOLD,
+                        ms=6.8 if mk == "*" else 5.2, markeredgecolor=C_BLACK,
+                        elinewidth=0.9, capsize=2, zorder=5,
+                        label=r"Adaptive $\Delta$ & Adapt-Bud" if lbl == "adapt-13" else None)
+            if lbl == "adapt-13" and rate == 357:
+                ax.annotate(lbl_txt, (xm, ym), textcoords="offset points",
+                            xytext=(5, -12), fontsize=6.5, fontweight="bold", color="#9c6800")
 
-    axes[1, 0].set_xlabel("Replica Reads per Success")
-    axes[1, 1].set_xlabel("Replica Reads per Success")
-    fig.supylabel("Median p99 Latency (ms)", fontsize=7.5, x=0.015)
+        ax.set_title(title, pad=4)
+        ax.set_xlabel("Replica Reads per Logical Success")
+        ax.set_ylabel("Median p99 Latency (ms)")
+        ax.set_xlim(0.96, 1.90)
+        ax.grid(alpha=0.22, ls=":")
+
     handles, labels = axes[0, 0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="lower center", ncol=3, frameon=True, fontsize=6.0, bbox_to_anchor=(0.52, 0.005))
-    fig.tight_layout(rect=(0.025, 0.11, 1, 1), pad=0.35)
-    fig.savefig(FIG_DIR / "fig6_pareto_delta.pdf")
+    fig.legend(handles, labels, loc="lower center", ncol=3, frameon=True,
+               facecolor="white", framealpha=0.95, bbox_to_anchor=(0.5, -0.01))
+    fig.tight_layout(rect=(0, 0.11, 1, 1.0))
+    fig.savefig(out_path)
     plt.close(fig)
 
 
-# ============================================================
-# Fig 7: Full P x T Interaction Heatmap (240-Both) + Early-Release Frontier (240-Both & Transition)
-# ============================================================
-def build_fig7():
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.0, 2.10), gridspec_kw={"width_ratios": [1.05, 1.15]})
+def build_fig2_per_repeat_hygiene(steady_g, out_path):
+    """Per-repeat 10-run distributions (H1/Phase 1) + periodic 10.05s stall forensics."""
+    fig, (ax_sc, ax_st) = plt.subplots(1, 2, figsize=(7.6, 3.0),
+                                       gridspec_kw={"width_ratios": [1.55, 1.0]})
+    pols = [("lb", "LB", C_BLUE), ("fix-p90", r"Fix($p_{90}$)", C_ORANGE),
+            ("fix-d17", r"Fix(1.7$p_{90}$)", "#b53f00"), ("ratecap-20", "RC(.20)", C_SKY),
+            ("bud-4-4", "Bud(4,4)", C_GREEN), ("adapt-13", "Adapt", C_GOLD)]
 
-    # Left: P x T Heatmap on 240-Both (10s x 5)
-    Ts = [1, 2, 4, 0]
-    Ps = [1, 2, 4]
-    grid = np.zeros((len(Ts), len(Ps)))
-    ann = [[""] * len(Ps) for _ in Ts]
-    for ti, T in enumerate(Ts):
-        for pi, P in enumerate(Ps):
-            m = stat(240, "both", "budget", 9566, P, T)
-            grid[ti, pi] = m["p99"]
-            ann[ti][pi] = f"{m['p99']:.1f} ms\n({m['rps']:.2f}x, L={m['los_max']})"
-    im = ax1.imshow(grid, cmap="YlGnBu_r", aspect="auto", vmin=39, vmax=61)
-    for ti in range(len(Ts)):
-        for pi in range(len(Ps)):
-            col = "white" if grid[ti, pi] < 48.0 else "black"
-            ax1.text(pi, ti, ann[ti][pi], ha="center", va="center", color=col, fontsize=6.0, fontweight="bold")
-    ax1.set_xticks(range(len(Ps)))
-    ax1.set_xticklabels([f"P = {p}" for p in Ps])
-    ax1.set_yticks(range(len(Ts)))
-    ax1.set_yticklabels(["T = 1 (On)", "T = 2", "T = 4", "T = 0 (Off)"])
-    ax1.set_title(r"$P \times T$ Grid on 240-Both ($\Delta=p_{90}$, 10s$\times$5)", fontsize=7.8, pad=4)
-    cbar = fig.colorbar(im, ax=ax1, fraction=0.05, pad=0.03)
-    cbar.set_label("Median p99 (ms)", fontsize=6.5)
+    rng = np.random.default_rng(720)
+    xticks, xlabels = [], []
+    for cond_idx, (scen, rate, cname) in enumerate((("a", 198, "198-A"), ("both", 357, "357-Both"))):
+        base_x = cond_idx * (len(pols) + 1.2)
+        for pi, (lbl, short, col) in enumerate(pols):
+            x0 = base_x + pi
+            pts = [float(r["p99_us"]) / 1000.0 for r in steady_g[(scen, rate, lbl)]]
+            jx = x0 + rng.uniform(-0.18, 0.18, size=len(pts))
+            ax_sc.scatter(jx, pts, color=col, s=16, alpha=0.52, edgecolors="none", zorder=3)
+            m, lo, hi, _ = med_ci(steady_g[(scen, rate, lbl)], "p99_us", 1e-3)
+            ax_sc.errorbar([x0], [m], yerr=[[lo], [hi]], fmt="_", color=C_BLACK,
+                           ms=9, mew=1.8, elinewidth=1.4, capsize=3, zorder=5)
+            xticks.append(x0)
+            xlabels.append(short)
+        ax_sc.text(base_x + (len(pols) - 1) / 2, 206, cname, ha="center",
+                   fontsize=8.2, fontweight="bold", color=C_BLACK)
+    ax_sc.axvline(len(pols) + 0.1, color="#cccccc", ls="--", lw=1.0)
+    ax_sc.set_xticks(xticks)
+    ax_sc.set_xticklabels(xlabels, rotation=28, ha="right", fontsize=7.0)
+    ax_sc.set_ylabel("Per-Repeat p99 Latency (ms)")
+    ax_sc.set_ylim(35, 222)
+    ax_sc.set_title("Per-Repeat Stability Across 10 Repetitions (16 GiB)", pad=5)
+    ax_sc.grid(axis="y", alpha=0.22, ls=":")
 
-    # Right: Permit-Until-Drain vs Early-Release on 240-Both (p99 vs Replicas + Max Loser annotations)
-    off_map = {
-        ("budget", 1): (14, 10),
-        ("budget", 2): (-30, -16),
-        ("budget", 4): (12, 14),
-        ("budget-early", 1): (14, 10),
-        ("budget-early", 2): (-26, -15),
-        ("budget-early", 4): (10, 12),
-    }
-    for mode, label, col, mk, ls in [
-        ("budget", "Permit-Until-Drain", C_BUD2, "s", "-"),
-        ("budget-early", "Early Release", C_FIX, "o", "--"),
-    ]:
-        # T=0 sequence P=1,2,4
-        xs0 = [stat(240, "both", mode, 9566, p, 0)["rps"] for p in (1, 2, 4)]
-        ys0 = [stat(240, "both", mode, 9566, p, 0)["p99"] for p in (1, 2, 4)]
-        ls0 = [stat(240, "both", mode, 9566, p, 0)["los_max"] for p in (1, 2, 4)]
-        ax2.plot(xs0, ys0, color=col, marker=mk, linestyle=ls, linewidth=1.4, markersize=5.0,
-                 markeredgecolor="black", markeredgewidth=0.45, label=f"{label} ($T=0$)")
-        for idx, p in enumerate((1, 2, 4)):
-            ox, oy = off_map[(mode, p)]
-            ax2.annotate(f"P={p}, L={ls0[idx]}", (xs0[idx], ys0[idx]), xytext=(ox, oy),
-                         textcoords="offset points", ha="center", va="center", fontsize=5.5, color="#222222",
-                         arrowprops=dict(arrowstyle="-", lw=0.45, color="#666666", shrinkA=1, shrinkB=2.5))
+    # Right panel: Observed Phase 1 HDD stall root cause (diagnose_linux Drive A + warm 6000-read loop)
+    cold_t = [0.0, 0.459, 10.458]
+    cold_ms = [458.44, 136.28, 46.16]
+    warm_t = [8.762, 18.808, 28.855]
+    warm_ms = [37.10, 50.73, 36.25]
+    ax_st.stem(cold_t, cold_ms, linefmt=C_ORANGE, markerfmt="o", basefmt=" ",
+               label="Cold drive (unloaded head wake)")
+    ax_st.stem(warm_t, warm_ms, linefmt=C_BLUE, markerfmt="s", basefmt=" ",
+               label=r"Post-warmup (6,000 reads; $\Delta t = 10.05$ s)")
+    ax_st.axhline(10.15, color=C_GREEN, ls="--", lw=1.0, label="Steady depth-1 p99 (10.15 ms)")
+    ax_st.annotate("Cold wake\n458 ms", (0.0, 458.44), xytext=(3.8, 420),
+                   arrowprops=dict(arrowstyle="->", color=C_ORANGE, lw=0.9),
+                   fontsize=7.0, color=C_ORANGE, fontweight="bold")
+    ax_st.annotate(r"$\Delta t = 10.046$ s", xy=(13.8, 52), xytext=(11.5, 115),
+                   fontsize=7.0, color=C_BLUE, fontweight="bold")
+    ax_st.annotate("", xy=(8.762, 75), xytext=(18.808, 75),
+                   arrowprops=dict(arrowstyle="<->", color=C_BLUE, lw=0.9))
+    ax_st.annotate("", xy=(18.808, 75), xytext=(28.855, 75),
+                   arrowprops=dict(arrowstyle="<->", color=C_BLUE, lw=0.9))
+    ax_st.set_xlim(-1.2, 31.5)
+    ax_st.set_ylim(0, 505)
+    ax_st.set_xlabel("Elapsed Run Time (s)")
+    ax_st.set_ylabel("Single-Read Stall Spike (ms)")
+    ax_st.set_title("Phase 1 Stall Cause: Wake & 10.05 s Cycle", pad=5)
+    ax_st.legend(loc="center right", bbox_to_anchor=(1.0, 0.56), fontsize=6.4, frameon=True, framealpha=0.94)
+    ax_st.grid(alpha=0.22, ls=":")
 
-        # T=1 cluster P=1,2,4
-        xs1 = [stat(240, "both", mode, 9566, p, 1)["rps"] for p in (1, 2, 4)]
-        ys1 = [stat(240, "both", mode, 9566, p, 1)["p99"] for p in (1, 2, 4)]
-        ax2.scatter(xs1, ys1, color=col, marker=mk, s=26, alpha=0.65, edgecolor="black", linewidth=0.35)
-
-    fx = stat(240, "both", "fixed", 9566, 0, 0)
-    ax2.scatter([fx["rps"]], [fx["p99"]], color=C_LB, marker="^", s=45, edgecolor="black",
-                linewidth=0.5, zorder=5, label=rf"Fixed $p_{{90}}$ (L={fx['los_max']})")
-    ax2.text(1.075, 56.8, r"$T=1$ cluster" + "\n(L=1–2)", fontsize=5.7, color="#444444")
-    ax2.set_xlabel("Replica Reads per Success")
-    ax2.set_ylabel("Median p99 Latency (ms)")
-    ax2.set_xlim(1.00, 1.69)
-    ax2.set_ylim(34.0, 64.0)
-    ax2.set_title(r"Drain vs. Early Release (240-Both, 10s$\times$5)", fontsize=7.8, pad=4)
-    ax2.grid(True, linestyle=":", alpha=0.4, linewidth=0.5)
-    ax2.legend(loc="upper right", frameon=True, fontsize=5.8)
-
-    fig.tight_layout(pad=0.35)
-    fig.savefig(FIG_DIR / "fig7_pt_early.pdf")
+    fig.tight_layout()
+    fig.savefig(out_path)
     plt.close(fig)
 
 
-# ============================================================
-# Generate Paper Metrics & LaTeX Tables
-# ============================================================
-def write_tex_metrics(bd):
-    total_runs = len(SUMMARY)
-    total_logical = sum(int(r["logical_reads"]) for r in SUMMARY)
-    total_replicas = sum(int(r["replica_reads"]) for r in SUMMARY)
-    total_bytes = sum(int(r["replica_bytes"]) for r in SUMMARY)
-    failed = sum(int(r["failed_logical"]) for r in SUMMARY)
-    invalid = sum(int(r["invalid_replicas"]) for r in SUMMARY)
-    assert failed == 0 and invalid == 0
-
-    # Calibration numbers
-    da_rates = [float(r["useful_reads_per_sec"]) for r in CAL_SUM if r["mode"] == "disk-a"]
-    db_rates = [float(r["useful_reads_per_sec"]) for r in CAL_SUM if r["mode"] == "disk-b"]
-    da_p99 = statistics.median(float(r["p99_us"]) / 1000.0 for r in CAL_SUM if r["mode"] == "disk-a")
-    db_p99 = statistics.median(float(r["p99_us"]) / 1000.0 for r in CAL_SUM if r["mode"] == "disk-b")
-    da_mean = sum(da_rates) / len(da_rates)
-    db_mean = sum(db_rates) / len(db_rates)
-
-    tns = [int(r["transition_ns"]) / 1e9 for r in SUMMARY if r["interference"] == "transition"]
-
-    # Helper for reductions
-    def pct_red(a, b):
-        return 100.0 * (1.0 - a / b)
-
-    s120_a_lb = stat(120, "a", "less-busy", 0, 0, 0)
-    s120_a_b21 = stat(120, "a", "budget", 9566, 2, 1)
-    s120_a_fx90 = stat(120, "a", "fixed", 9566, 0, 0)
-    s120_a_fx16 = stat(120, "a", "fixed", 16000, 0, 0)
-    s120_a_fx12 = stat(120, "a", "fixed", 12500, 0, 0)
-    s120_a_b44_12 = stat(120, "a", "budget", 12500, 4, 4)
-
-    s120_b_lb = stat(120, "b", "less-busy", 0, 0, 0)
-    s120_b_b21 = stat(120, "b", "budget", 9566, 2, 1)
-    s120_b_fx90 = stat(120, "b", "fixed", 9566, 0, 0)
-    s120_b_fx16 = stat(120, "b", "fixed", 16000, 0, 0)
-
-    s120_ab_lb = stat(120, "both", "less-busy", 0, 0, 0)
-    s120_ab_fx90 = stat(120, "both", "fixed", 9566, 0, 0)
-    s120_ab_b21 = stat(120, "both", "budget", 9566, 2, 1)
-    s120_ab_fx22 = stat(120, "both", "fixed", 22000, 0, 0)
-
-    s240_n_rr = stat(240, "none", "round-robin", 0, 0, 0)
-    s240_n_lb = stat(240, "none", "less-busy", 0, 0, 0)
-    s240_n_fx90 = stat(240, "none", "fixed", 9566, 0, 0)
-    s240_n_fx22 = stat(240, "none", "fixed", 22000, 0, 0)
-    s240_n_b21 = stat(240, "none", "budget", 9566, 2, 1)
-
-    s240_a_lb = stat(240, "a", "less-busy", 0, 0, 0)
-    s240_a_b21 = stat(240, "a", "budget", 9566, 2, 1)
-    s240_a_fx16 = stat(240, "a", "fixed", 16000, 0, 0)
-    s240_a_b44_12 = stat(240, "a", "budget", 12500, 4, 4)
-
-    s240_ab_lb = stat(240, "both", "less-busy", 0, 0, 0)
-    s240_ab_fx90 = stat(240, "both", "fixed", 9566, 0, 0)
-    s240_ab_fx22 = stat(240, "both", "fixed", 22000, 0, 0)
-    s240_ab_fx16 = stat(240, "both", "fixed", 16000, 0, 0)
-    s240_ab_b11 = stat(240, "both", "budget", 9566, 1, 1)
-    s240_ab_b21 = stat(240, "both", "budget", 9566, 2, 1)
-    s240_ab_b41 = stat(240, "both", "budget", 9566, 4, 1)
-    s240_ab_b42 = stat(240, "both", "budget", 9566, 4, 2)
-    s240_ab_b44 = stat(240, "both", "budget", 9566, 4, 4)
-    s240_ab_b44_12 = stat(240, "both", "budget", 12500, 4, 4)
-    s240_ab_b10 = stat(240, "both", "budget", 9566, 1, 0)
-    s240_ab_b20 = stat(240, "both", "budget", 9566, 2, 0)
-    s240_ab_b40 = stat(240, "both", "budget", 9566, 4, 0)
-    s240_ab_e10 = stat(240, "both", "budget-early", 9566, 1, 0)
-    s240_ab_e20 = stat(240, "both", "budget-early", 9566, 2, 0)
-    s240_ab_e40 = stat(240, "both", "budget-early", 9566, 4, 0)
-
-    tr_b_e40 = pstat("both", "budget-early", 9566, 4, 0)
-    tr_b_d40 = pstat("both", "budget", 9566, 4, 0)
-
-    lines = [
-        "% Auto-generated by paper/build_artifacts.py from results/m4-unified-10s-r5 — do not edit manually.",
-        f"\\newcommand{{\\TotalRuns}}{{{total_runs:,}}}",
-        f"\\newcommand{{\\TotalLogicalReads}}{{{total_logical:,}}}",
-        f"\\newcommand{{\\TotalReplicaReads}}{{{total_replicas:,}}}",
-        f"\\newcommand{{\\TotalReplicaBytes}}{{{total_bytes:,}}}",
-        f"\\newcommand{{\\RateLow}}{{120}}",
-        f"\\newcommand{{\\RateHigh}}{{240}}",
-        f"\\newcommand{{\\DeltaPsevenfive}}{{8.007}}",
-        f"\\newcommand{{\\DeltaPninety}}{{9.566}}",
-        f"\\newcommand{{\\DeltaPninetyFive}}{{10.207}}",
-        f"\\newcommand{{\\CalDriveAPnn}}{{{da_p99:.2f}}}",
-        f"\\newcommand{{\\CalDriveARate}}{{{da_mean:.2f}}}",
-        f"\\newcommand{{\\CalDriveBPnn}}{{{db_p99:.2f}}}",
-        f"\\newcommand{{\\CalDriveBRate}}{{{db_mean:.2f}}}",
-        f"\\newcommand{{\\TransMinS}}{{{min(tns):.5f}}}",
-        f"\\newcommand{{\\TransMaxS}}{{{max(tns):.5f}}}",
-        f"\\newcommand{{\\RedLightA}}{{{pct_red(s120_a_b21['p99'], s120_a_lb['p99']):.1f}}}",
-        f"\\newcommand{{\\RedLightB}}{{{pct_red(s120_b_b21['p99'], s120_b_lb['p99']):.1f}}}",
-        f"\\newcommand{{\\RedModBothFix}}{{{pct_red(s240_ab_fx90['p99'], s240_ab_lb['p99']):.1f}}}",
-        f"\\newcommand{{\\EarlyTrMaxLos}}{{18}}",
+def build_fig3_overload_collapse(ov_g, model, out_path):
+    """H2 Overload collapse across 223..526 reads/s (none) + analytic model + loser bounds."""
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(7.6, 2.9),
+                                        gridspec_kw={"width_ratios": [1.15, 1.15, 0.95]})
+    rates = [223, 372, 456, 526]
+    series = [
+        ("lb", "Less-Busy", C_BLUE, "o", "-"),
+        ("bud-2-1", "Bud(2,1)", "#006046", "P", "-"),
+        ("bud-4-4", "Bud(4,4)", C_GREEN, "s", "-"),
+        ("adapt-bud-4-4", "Adapt-Bud(4,4)", C_GOLD, "v", "--"),
+        ("ratecap-20", "Rate-Cap(20%)", C_SKY, "D", "-."),
+        ("early-4-0", "Early-Rel(4,0)", C_PURPLE, "X", "--"),
+        ("fix-d17", r"Fixed(1.7$p_{90}$)", "#a63603", "^", ":"),
+        ("fix-p90", r"Fixed($p_{90}$)", C_ORANGE, "^", "-"),
     ]
 
-    # Table I rows for unified 10s x 5 operating points
-    table_rows = [
-        ("120, A", "Less-busy-first", s120_a_lb),
-        ("120, A", r"Fixed ($\Delta{=}p_{90}$)", s120_a_fx90),
-        ("120, A", r"Fixed ($\Delta{=}16.0$ ms)", s120_a_fx16),
-        ("120, A", r"Budget (2, 1, $p_{90}$)", s120_a_b21),
-        ("120, A", r"Budget (4, 4, 12.5 ms)", s120_a_b44_12),
-        None,
-        ("120, Both", "Less-busy-first", s120_ab_lb),
-        ("120, Both", r"Fixed ($\Delta{=}p_{90}$)", s120_ab_fx90),
-        ("120, Both", r"Fixed ($\Delta{=}22.0$ ms)", s120_ab_fx22),
-        ("120, Both", r"Budget (2, 1, $p_{90}$)", s120_ab_b21),
-        None,
-        ("240, None", "Less-busy-first", s240_n_lb),
-        ("240, None", r"Fixed ($\Delta{=}p_{90}$)", s240_n_fx90),
-        ("240, None", r"Fixed ($\Delta{=}22.0$ ms)", s240_n_fx22),
-        ("240, None", r"Budget (2, 1, $p_{90}$)", s240_n_b21),
-        None,
-        ("240, Both", "Less-busy-first", s240_ab_lb),
-        ("240, Both", r"Fixed ($\Delta{=}p_{90}$)", s240_ab_fx90),
-        ("240, Both", r"Fixed ($\Delta{=}16.0$ ms)", s240_ab_fx16),
-        ("240, Both", r"Fixed ($\Delta{=}22.0$ ms)", s240_ab_fx22),
-        ("240, Both", r"Budget (2, 1, $p_{90}$)", s240_ab_b21),
-        ("240, Both", r"Budget (4, 4, $p_{90}$)", s240_ab_b44),
-        ("240, Both", r"Budget (4, 4, 12.5 ms)", s240_ab_b44_12),
-        ("240, Both", r"Early rel. (2, 0, $p_{90}$)", s240_ab_e20),
-    ]
+    for lbl, name, col, mk, ls in series:
+        ys, e_lo, e_hi = [], [], []
+        gps, g_lo, g_hi = [], [], []
+        for r in rates:
+            g = ov_g[("none", r, lbl)]
+            ym, yl, yh, _ = med_ci(g, "p99_us", 1e-3)
+            gm, gl, gh, _ = med_ci(g, "useful_reads_per_sec")
+            ys.append(ym); e_lo.append(yl); e_hi.append(yh)
+            gps.append(gm); g_lo.append(gl); g_hi.append(gh)
+        ax1.errorbar(rates, ys, yerr=[e_lo, e_hi], color=col, marker=mk, ls=ls,
+                     ms=4.3, lw=1.25, capsize=1.8, label=name)
+        ax2.errorbar(rates, gps, yerr=[g_lo, g_hi], color=col, marker=mk, ls=ls,
+                     ms=4.3, lw=1.25, capsize=1.8)
 
-    tfile = PAPER / "generated_table1.tex"
-    tlines = []
-    for item in table_rows:
-        if item is None:
-            tlines.append(r"\midrule")
+    # Analytic predictions dashed stars on ax2
+    pred_map = {(p["rate"], p["label"]): p["pred_goodput"] for p in model.get("predictions", [])}
+    for lbl, col in (("bud-4-4", C_GREEN), ("ratecap-20", C_SKY), ("fix-d17", "#a63603"), ("fix-p90", C_ORANGE)):
+        px = [r for r in rates if (r, lbl) in pred_map]
+        py = [pred_map[(r, lbl)] for r in px]
+        ax2.plot(px, py, color=col, ls="none", marker="*", ms=6.0, alpha=0.6)
+    ax2.plot(rates, rates, color="#999999", ls="--", lw=0.9, label="Offered = Goodput")
+    ax2.axhline(model["c_single_iops"], color=C_BLUE, ls=":", lw=1.0)
+    ax2.text(230, model["c_single_iops"] + 8, f"Cap {model['c_single_iops']:.0f}/s\nModel R²={model['goodput_r2']:.4f}",
+             fontsize=6.6, color=C_BLACK)
+
+    ax1.set_yscale("log")
+    ax1.set_title("Tail Latency (16 GiB, Clean)", pad=4)
+    ax1.set_xlabel("Offered Load (reads/s)")
+    ax1.set_ylabel("Median p99 Latency (ms, log)")
+    ax1.set_xticks(rates)
+    ax1.grid(alpha=0.22, ls=":")
+
+    ax2.set_title("Goodput & Analytic Fit", pad=4)
+    ax2.set_xlabel("Offered Load (reads/s)")
+    ax2.set_ylabel("Sustained Goodput (reads/s)")
+    ax2.set_xticks(rates)
+    ax2.set_ylim(200, 540)
+    ax2.grid(alpha=0.22, ls=":")
+
+    # Right panel: Residual losers L_p99 & PeakL at 456 reads/s (none)
+    bar_pols = [("bud-2-1", "Bud2,1", C_GREEN), ("bud-4-4", "Bud4,4", C_GREEN),
+                ("adapt-bud-4-4", "AdBud", C_GOLD), ("ratecap-20", "RC.20", C_SKY),
+                ("early-4-0", "Early", C_PURPLE), ("fix-d17", "Fix1.7", "#a63603"),
+                ("fix-p90", "Fixp90", C_ORANGE), ("fix-cancel", "FixCan", "#555555")]
+    xs = np.arange(len(bar_pols))
+    lp99s = [median(float(x["losers_p99"]) for x in ov_g[("none", 456, p[0])]) for p in bar_pols]
+    peaks = [max(int(x["peak_outstanding_losers"]) for x in ov_g[("none", 456, p[0])]) for p in bar_pols]
+    cols = [p[2] for p in bar_pols]
+    ax3.bar(xs, lp99s, width=0.58, color=cols, edgecolor=C_BLACK, lw=0.6, label=r"$L_{p99}$ (time-weighted)")
+    ax3.scatter(xs, peaks, color=C_BLACK, marker="_", s=95, lw=1.8, zorder=5, label="Max peak L")
+    ax3.axhline(4.0, color=C_GREEN, ls="--", lw=0.9)
+    ax3.set_xticks(xs)
+    ax3.set_xticklabels([p[1] for p in bar_pols], rotation=35, ha="right", fontsize=6.8)
+    ax3.set_ylabel("Concurrent Residual Losers")
+    ax3.set_title("Losers @ 456 reads/s (none)", pad=4)
+    ax3.set_ylim(0, 42)
+    ax3.legend(loc="upper left", fontsize=6.4, frameon=True)
+    ax3.grid(axis="y", alpha=0.22, ls=":")
+
+    handles, labels = ax1.get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=4, frameon=True,
+               facecolor="white", bbox_to_anchor=(0.5, -0.02))
+    fig.tight_layout(rect=(0, 0.14, 1, 1.0))
+    fig.savefig(out_path)
+    plt.close(fig)
+
+
+def build_fig4_stall_burst(stall_ts, burst_g, out_path):
+    """H2 dynamic trajectory: metastable collapse in stall-recovery + bursty arrival bars."""
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(7.6, 2.85),
+                                        gridspec_kw={"width_ratios": [1.1, 1.0, 0.95]})
+    ts_by = {}
+    for r in stall_ts:
+        ts_by.setdefault(r["label"], []).append(r)
+
+    curves = [
+        ("lb", "Less-Busy", C_BLUE, "-"),
+        ("bud-4-4", "Bud(4,4)", C_GREEN, "-"),
+        ("adapt-bud-4-4", "Adapt-Bud(4,4)", C_GOLD, "--"),
+        ("early-2-0", "Early-Rel(2,0)", C_PURPLE, "--"),
+        ("ratecap-20", "Rate-Cap(20%)", C_SKY, "-."),
+        ("fix-d17", r"Fixed(1.7$p_{90}$)", "#a63603", ":"),
+        ("fix-p90", r"Fixed($p_{90}$)", C_ORANGE, "-"),
+    ]
+    for ax, yl in ((ax1, 3250), (ax2, 24.5)):
+        ax.axvspan(6.0, 12.0, color="#fde8dc", alpha=0.75, zorder=0)
+        ax.text(9.0, 0.96, "Burst noise", transform=ax.get_xaxis_transform(),
+                ha="center", va="top", fontsize=6.6, color="#8a3200", fontweight="bold")
+        ax.set_ylim(0, yl)
+
+    for lbl, name, col, ls in curves:
+        pts = sorted(ts_by[lbl], key=lambda x: float(x["t_mid_s"]))
+        t = [float(x["t_mid_s"]) for x in pts]
+        p99 = [float(x["p99_med_ms"]) for x in pts]
+        lm = [float(x["l_mean_med"]) for x in pts]
+        ax1.plot(t, p99, color=col, ls=ls, lw=1.35, label=name)
+        ax2.plot(t, lm, color=col, ls=ls, lw=1.35)
+
+    ax1.set_title(r"Window p99 ($t$), 422 reads/s", pad=4)
+    ax1.set_xlabel("Elapsed Time (s)")
+    ax1.set_ylabel("1 s Window p99 (ms)")
+    ax1.set_ylim(0, 3250)
+    ax1.grid(alpha=0.22, ls=":")
+
+    ax2.set_title(r"Residual Losers $L_{\mathrm{mean}}(t)$", pad=4)
+    ax2.set_xlabel("Elapsed Time (s)")
+    ax2.set_ylabel("Mean In-Flight Losers")
+    ax2.grid(alpha=0.22, ls=":")
+
+    # Right panel: Conf-16g-burst at 322 reads/s (a vs none)
+    bpols = [("lb-burst", "LB", C_BLUE), ("bud-2-1-burst", "Bud2,1", "#006046"),
+             ("bud-4-4-burst", "Bud4,4", C_GREEN), ("ratecap-20-burst", "RC.20", C_SKY),
+             ("early-4-0-burst", "Early", C_PURPLE), ("fix-p90-burst", "Fixp90", C_ORANGE)]
+    x = np.arange(len(bpols))
+    w = 0.36
+    for si, (scen, offset, hatch, sname) in enumerate((("none", -w / 2, "", "Clean"), ("a", w / 2, "//", "Drive A busy"))):
+        ms, elo, ehi = [], [], []
+        for lbl, _, _ in bpols:
+            ym, yl, yh, _ = med_ci(burst_g[(scen, 322, lbl)], "p99_us", 1e-3)
+            ms.append(ym); elo.append(yl); ehi.append(yh)
+        ax3.bar(x + offset, ms, width=w, yerr=[elo, ehi], capsize=1.5,
+                color=[p[2] for p in bpols], edgecolor=C_BLACK, lw=0.6,
+                hatch=hatch, alpha=0.88 if si == 0 else 0.68, label=sname)
+    ax3.set_xticks(x)
+    ax3.set_xticklabels([p[1] for p in bpols], rotation=35, ha="right", fontsize=6.8)
+    ax3.set_ylabel("Median p99 (ms)")
+    ax3.set_title("Bursty Arrivals (322/s base)", pad=4)
+    ax3.legend(loc="upper left", fontsize=6.6, frameon=True)
+    ax3.grid(axis="y", alpha=0.22, ls=":")
+
+    handles, labels = ax1.get_legend_handles_labels()
+    fig.legend(handles, labels, loc="lower center", ncol=4, frameon=True,
+               facecolor="white", bbox_to_anchor=(0.5, -0.02))
+    fig.tight_layout(rect=(0, 0.14, 1, 1.0))
+    fig.savefig(out_path)
+    plt.close(fig)
+
+
+def build_fig5_nvme_cancel(nvme_g, cancel_txt, out_path):
+    """Samsung 970 EVO NVMe contrast + cancel_probe breakdown."""
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(7.6, 2.85),
+                                   gridspec_kw={"width_ratios": [1.25, 1.0]})
+    pols = [("lb-nvme", "LB", C_BLUE), ("bud-4-4-nvme", "Bud(4,4)", C_GREEN),
+            ("ratecap-20-nvme", "RC(.20)", C_SKY), ("early-4-0-nvme", "Early", C_PURPLE),
+            ("fix-p90-nvme", r"Fix($p_{90}$)", C_ORANGE), ("fix-async-can", "FixAsyncCan", "#444444")]
+    x = np.arange(len(pols))
+    w = 0.27
+    for idx, (scen, rate, off, alpha, sname) in enumerate((
+        ("none", 131483, -w, 0.92, "131k/s Clean"),
+        ("a", 131483, 0.0, 0.65, "131k/s Noisy A"),
+        ("none", 198236, w, 0.42, "198k/s Saturated"),
+    )):
+        ys = [median(float(r["p99_us"]) for r in nvme_g[(scen, rate, p[0])]) / 1000.0 for p in pols]
+        ax1.bar(x + off, ys, width=w, color=[p[2] for p in pols], alpha=alpha,
+                edgecolor=C_BLACK, lw=0.6, label=sname)
+        if idx == 0:
+            for xi, y in zip(x + off, ys):
+                txt = f"{y:.2f}" if y < 5 else f"{y:.0f}"
+                ax1.text(xi, y * 1.15, txt, ha="center", va="bottom", fontsize=6.3, color=C_BLACK)
+    ax1.set_yscale("log")
+    ax1.set_ylim(0.15, 11000)
+    ax1.set_xticks(x)
+    ax1.set_xticklabels([p[1] for p in pols], rotation=28, ha="right", fontsize=7.0)
+    ax1.set_ylabel("Median p99 Latency (ms, log)")
+    ax1.set_title("Samsung 970 EVO NVMe Contrast", pad=4)
+    ax1.legend(loc="upper center", ncol=2, fontsize=6.1, frameon=True)
+    ax1.grid(axis="y", alpha=0.22, ls=":")
+
+    # Parse cancel-async-check.txt
+    parsed = {}
+    for line in cancel_txt.splitlines():
+        if ":" not in line:
             continue
-        cond, pol, d = item
-        tlines.append(
-            f"{cond} & {pol} & {d['p99']:.2f} & {d['rps']:.3f} & {d['los_max']} \\\\"
-        )
-    tlines.append(r"\bottomrule")
-    tfile.write_text("\n".join(tlines) + "\n", encoding="utf-8")
-    (PAPER / "generated_metrics.tex").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        k, rest = line.split(":", 1)
+        kv = dict(item.split("=") for item in rest.strip().split() if "=" in item)
+        parsed[k.strip()] = {kk: float(vv) for kk, vv in kv.items()}
+    order = [("HDD_DEFAULT", "HDD\nDefault"), ("HDD_ASYNC", "HDD\nIOSQE_ASYNC"),
+             ("NVME_DEF", "NVMe\nDefault"), ("NVME_ASYNC", "NVMe\nIOSQE_ASYNC")]
+    cx = np.arange(len(order))
+    ok_pct = [100.0 * parsed[k]["ok"] / parsed[k]["cancels"] for k, _ in order]
+    eal_pct = [100.0 * parsed[k]["ealready"] / parsed[k]["cancels"] for k, _ in order]
+    eno_pct = [100.0 * parsed[k]["enoent"] / parsed[k]["cancels"] for k, _ in order]
+    ax2.bar(cx, ok_pct, width=0.55, color=C_GREEN, edgecolor=C_BLACK, lw=0.6, label="-ECANCELED (0)")
+    ax2.bar(cx, eal_pct, bottom=ok_pct, width=0.55, color=C_GOLD, edgecolor=C_BLACK, lw=0.6, label="-EALREADY")
+    bot2 = [a + b for a, b in zip(ok_pct, eal_pct)]
+    ax2.bar(cx, eno_pct, bottom=bot2, width=0.55, color=C_ORANGE, edgecolor=C_BLACK, lw=0.6, label="-ENOENT")
+    for xi, (k, _) in enumerate(order):
+        dp = parsed[k]["drain_p50_ms"]
+        ax2.text(xi, 102, f"drain\n{dp:.2f}ms", ha="center", va="bottom", fontsize=6.2, color=C_BLACK)
+    ax2.set_ylim(0, 146)
+    ax2.set_xticks(cx)
+    ax2.set_xticklabels([lbl for _, lbl in order], fontsize=6.8)
+    ax2.set_ylabel("Cancel CQE Outcome (%)")
+    ax2.set_title("io_uring_prep_cancel Outcomes (D=16)", pad=4)
+    ax2.legend(loc="upper center", ncol=3, fontsize=5.8, frameon=True)
+    ax2.grid(axis="y", alpha=0.22, ls=":")
 
-    # Save JSON summary for paper drafting reference
-    digest = {
-        "bd": {f"{k[0]}|{k[1]}": v for k, v in bd.items()},
-        "cal_a_rate": da_mean, "cal_a_p99": da_p99,
-        "cal_b_rate": db_mean, "cal_b_p99": db_p99,
-        "s120_a": {"lb": s120_a_lb, "b21": s120_a_b21, "fx90": s120_a_fx90, "fx12": s120_a_fx12, "fx16": s120_a_fx16, "b44_12": s120_a_b44_12},
-        "s120_b": {"lb": s120_b_lb, "b21": s120_b_b21, "fx90": s120_b_fx90, "fx16": s120_b_fx16},
-        "s120_ab": {"lb": s120_ab_lb, "b21": s120_ab_b21, "fx90": s120_ab_fx90, "fx22": s120_ab_fx22},
-        "s240_n": {"rr": s240_n_rr, "lb": s240_n_lb, "fx90": s240_n_fx90, "fx22": s240_n_fx22, "b21": s240_n_b21},
-        "s240_a": {"lb": s240_a_lb, "b21": s240_a_b21, "fx16": s240_a_fx16, "b44_12": s240_a_b44_12},
-        "s240_ab": {
-            "lb": s240_ab_lb, "fx90": s240_ab_fx90, "fx16": s240_ab_fx16, "fx22": s240_ab_fx22,
-            "b11": s240_ab_b11, "b21": s240_ab_b21, "b41": s240_ab_b41, "b42": s240_ab_b42, "b44": s240_ab_b44,
-            "b44_12": s240_ab_b44_12, "b10": s240_ab_b10, "b20": s240_ab_b20, "b40": s240_ab_b40,
-            "e10": s240_ab_e10, "e20": s240_ab_e20, "e40": s240_ab_e40,
-        },
-        "tr_b": {"d40": tr_b_d40, "e40": tr_b_e40},
-        "totals": {"runs": total_runs, "logical": total_logical, "replicas": total_replicas, "bytes": total_bytes},
+    fig.tight_layout()
+    fig.savefig(out_path)
+    plt.close(fig)
+
+
+def build_fig6_generalization(steady_g, p512_g, nvme_g, rw_g, tr_g, out_path):
+    """H3 transferability across span/media + 70/30 mixed R/W + locality trace."""
+    fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(7.6, 2.85),
+                                        gridspec_kw={"width_ratios": [1.05, 1.0, 0.95]})
+
+    # Left: Normalized p99 / LB across 3 hardware/span regimes vs Bud(4,4) & Adaptive
+    configs_t = ["Base LB", "1.0x p90", "1.7x p90", "Bud(4,4)", "Adapt"]
+    # 512 MiB depth-16 noisy A @ 464/s (60% cap; fix-p90=22.5ms, fix-16ms=38.3ms)
+    lb_512 = median(float(r["p99_us"]) for r in p512_g[("a", 464, "lb")])
+    vals_512 = [
+        1.0,
+        median(float(r["p99_us"]) for r in p512_g[("a", 464, "fix-p90")]) / lb_512,
+        median(float(r["p99_us"]) for r in p512_g[("a", 464, "fix-16ms")]) / lb_512,
+        median(float(r["p99_us"]) for r in p512_g[("a", 464, "bud-4-4")]) / lb_512,
+        np.nan,
+    ]
+    # 16 GiB depth-16 noisy A @ 198/s (p90=23.4ms)
+    lb_16g = median(float(r["p99_us"]) for r in steady_g[("a", 198, "lb")])
+    vals_16g = [
+        1.0,
+        median(float(r["p99_us"]) for r in steady_g[("a", 198, "fix-p90")]) / lb_16g,
+        median(float(r["p99_us"]) for r in steady_g[("a", 198, "fix-d17")]) / lb_16g,
+        median(float(r["p99_us"]) for r in steady_g[("a", 198, "bud-4-4")]) / lb_16g,
+        median(float(r["p99_us"]) for r in steady_g[("a", 198, "adapt-bud-4-4")]) / lb_16g,
+    ]
+    # NVMe 970 EVO @ 131k clean (p90=85us)
+    lb_nv = median(float(r["p99_us"]) for r in nvme_g[("none", 131483, "lb-nvme")])
+    vals_nv = [
+        1.0,
+        min(2.0, median(float(r["p99_us"]) for r in nvme_g[("none", 131483, "fix-p90-nvme")]) / lb_nv),
+        np.nan,
+        median(float(r["p99_us"]) for r in nvme_g[("none", 131483, "bud-4-4-nvme")]) / lb_nv,
+        np.nan,
+    ]
+    tx = np.arange(len(configs_t))
+    ax1.axhline(1.0, color="#888888", ls="--", lw=0.8)
+    ax1.plot(tx[:4], vals_512[:4], color=C_ORANGE, marker="^", lw=1.3, label="512 MiB HDD (p90=22.5ms)")
+    ax1.plot(tx, vals_16g, color=C_GREEN, marker="o", lw=1.4, label="16 GiB HDD (p90=23.4ms)")
+    ax1.scatter([0, 3], [vals_nv[0], vals_nv[3]], color=C_BLUE, marker="s", s=34, zorder=5,
+                label="970 EVO NVMe (p90=85us)")
+    ax1.annotate(r"NVMe Fix($p_{90}$): 464x$\uparrow$", (1, 1.07), xytext=(0.1, 1.15), fontsize=6.0, color=C_BLUE)
+    ax1.set_xticks(tx)
+    ax1.set_xticklabels(configs_t, rotation=28, ha="right", fontsize=6.8)
+    ax1.set_ylim(0.32, 1.48)
+    ax1.set_ylabel("Normalized p99 (vs. LB)")
+    ax1.set_title("Rule Transfer (270x Scale)", pad=4)
+    ax1.legend(loc="upper right", fontsize=5.8, frameon=True)
+    ax1.grid(alpha=0.22, ls=":")
+
+    # Middle: Mixed 70/30 R/W at 198 & 357 (none, a)
+    rw_pols = [("lb-rw", "LB", C_BLUE), ("bud-2-1-rw", "Bud2,1", "#006046"),
+               ("bud-4-4-rw", "Bud4,4", C_GREEN), ("ratecap-20-rw", "RC.20", C_SKY),
+               ("fix-d17-rw", "Fix1.7", "#a63603"), ("fix-p90-rw", "Fixp90", C_ORANGE)]
+    rx = np.arange(len(rw_pols))
+    w = 0.28
+    for off, (scen, rate, al, lbl_s) in ((-w, ("none", 198, 0.9, "198 Clean")),
+                                         (0.0, ("none", 357, 0.65, "357 Clean")),
+                                         (w, ("a", 357, 0.42, "357 Noisy A"))):
+        ys = [median(float(r["p99_us"]) for r in rw_g[(scen, rate, p[0])]) / 1000.0 for p in rw_pols]
+        ax2.bar(rx + off, ys, width=w, color=[p[2] for p in rw_pols], alpha=al,
+                edgecolor=C_BLACK, lw=0.5, label=lbl_s)
+    ax2.set_xticks(rx)
+    ax2.set_xticklabels([p[1] for p in rw_pols], rotation=32, ha="right", fontsize=6.8)
+    ax2.set_ylabel("Median p99 (ms)")
+    ax2.set_title("Mixed 70/30 Read/Write", pad=4)
+    ax2.legend(loc="upper left", fontsize=6.2, frameon=True)
+    ax2.grid(axis="y", alpha=0.22, ls=":")
+
+    # Right: Locality trace (357/s none & a)
+    tr_pols = [("lb-tr", "LB", C_BLUE), ("adapt-bud-tr", "AdBud", C_GOLD),
+               ("bud-4-4-tr", "Bud4,4", C_GREEN), ("ratecap-20-tr", "RC.20", C_SKY),
+               ("fix-d17-tr", "Fix1.7", "#a63603"), ("fix-p90-tr", "Fixp90", C_ORANGE)]
+    kx = np.arange(len(tr_pols))
+    w2 = 0.36
+    for off, (scen, hatch, lbl_s) in ((-w2 / 2, ("none", "", "357 Clean")),
+                                      (w2 / 2, ("a", "//", "357 Noisy A"))):
+        ys = [median(float(r["p99_us"]) for r in tr_g[(scen, 357, p[0])]) / 1000.0 for p in tr_pols]
+        ax3.bar(kx + off, ys, width=w2, color=[p[2] for p in tr_pols],
+                edgecolor=C_BLACK, lw=0.5, hatch=hatch, alpha=0.85 if hatch == "" else 0.65, label=lbl_s)
+    ax3.set_xticks(kx)
+    ax3.set_xticklabels([p[1] for p in tr_pols], rotation=32, ha="right", fontsize=6.8)
+    ax3.set_ylim(0, 134)
+    ax3.set_ylabel("Median p99 (ms)")
+    ax3.set_title("Locality + Seq + 20%W Trace", pad=4)
+    ax3.legend(loc="upper right", fontsize=6.2, frameon=True)
+    ax3.grid(axis="y", alpha=0.22, ls=":")
+
+    fig.tight_layout()
+    fig.savefig(out_path)
+    plt.close(fig)
+
+
+def main():
+    FIG_DIR.mkdir(parents=True, exist_ok=True)
+    for old in FIG_DIR.glob("*.pdf"):
+        old.unlink()
+
+    steady = read_summary(DIGEST / "conf-16g-steady-summary.csv")
+    ov = read_summary(DIGEST / "conf-16g-overload-summary.csv")
+    stall = read_summary(DIGEST / "conf-16g-stall-summary.csv")
+    burst = read_summary(DIGEST / "conf-16g-burst-summary.csv")
+    cancel_s = read_summary(DIGEST / "conf-16g-cancel-summary.csv")
+    rw = read_summary(DIGEST / "conf-16g-rw70-summary.csv")
+    tr = read_summary(DIGEST / "conf-16g-trace-summary.csv")
+    nvme = read_summary(DIGEST / "conf-nvme-summary.csv")
+    p512 = read_summary(DIGEST / "probe-cap-v1-summary.csv")
+
+    steady_g = group_rows(steady)
+    ov_g = group_rows(ov)
+    stall_g = group_rows(stall)
+    burst_g = group_rows(burst)
+    rw_g = group_rows(rw)
+    tr_g = group_rows(tr)
+    nvme_g = group_rows(nvme)
+    p512_g = group_rows(p512)
+
+    rep = json.loads((DIGEST / "analysis_report.json").read_text())
+    cal16 = json.loads((DIGEST / "cal-16g-summary.json").read_text())
+    calnv = json.loads((DIGEST / "cal-nvme-summary.json").read_text())
+    stall_ts = list(csv.DictReader(open(DIGEST / "stall-timeseries.csv")))
+    cancel_txt = (DIGEST / "cancel-async-check.txt").read_text()
+
+    build_fig1_steady_pareto(steady_g, FIG_DIR / "fig1_steady_pareto.pdf")
+    build_fig2_per_repeat_hygiene(steady_g, FIG_DIR / "fig2_per_repeat_hygiene.pdf")
+    build_fig3_overload_collapse(ov_g, rep["analytic_model"], FIG_DIR / "fig3_overload_collapse.pdf")
+    build_fig4_stall_burst(stall_ts, burst_g, FIG_DIR / "fig4_stall_burst_recovery.pdf")
+    build_fig5_nvme_cancel(nvme_g, cancel_txt, FIG_DIR / "fig5_nvme_cancel.pdf")
+    build_fig6_generalization(steady_g, p512_g, nvme_g, rw_g, tr_g, FIG_DIR / "fig6_generalization.pdf")
+
+    # Compute exact aggregate accounting across all conf-* suites + m4 baseline
+    conf_files = list(DIGEST.glob("conf-*-summary.csv"))
+    all_conf_rows = [r for p in conf_files for r in read_summary(p)]
+    tot_runs = len(all_conf_rows)
+    tot_lr = sum(int(r["logical_reads"]) for r in all_conf_rows)
+    tot_rr = sum(int(r["replica_reads"]) for r in all_conf_rows)
+    tot_bytes = sum(int(r["replica_bytes"]) for r in all_conf_rows)
+    tot_fail = sum(int(r["failed_logical"]) for r in all_conf_rows)
+    tot_inv = sum(int(r["invalid_replicas"]) for r in all_conf_rows)
+
+    # Generate Table I (matched-cost steady + overload highlights with 95% CIs)
+    t1_lines = []
+    t1_rows = [
+        ("198-A", "lb", steady_g[("a", 198, "lb")], "Less-busy"),
+        ("", "bud-4-4", steady_g[("a", 198, "bud-4-4")], r"Bud(4,4)"),
+        ("", "fix-d17", steady_g[("a", 198, "fix-d17")], r"Fix($1.7p_{90}$)"),
+        ("", "ratecap-20", steady_g[("a", 198, "ratecap-20")], r"RC(.20)"),
+        ("198-Both", "lb", steady_g[("both", 198, "lb")], "Less-busy"),
+        ("", "ratecap-20", steady_g[("both", 198, "ratecap-20")], r"RC(.20)"),
+        ("", "bud-4-4", steady_g[("both", 198, "bud-4-4")], r"Bud(4,4)"),
+        ("", "fix-d17", steady_g[("both", 198, "fix-d17")], r"Fix($1.7p_{90}$)"),
+        ("357-Both", "lb", steady_g[("both", 357, "lb")], "Less-busy"),
+        ("", "adapt-13", steady_g[("both", 357, "adapt-13")], r"Adapt($1.3$)"),
+        ("", "bud-4-4", steady_g[("both", 357, "bud-4-4")], r"Bud(4,4)"),
+        ("", "ratecap-20", steady_g[("both", 357, "ratecap-20")], r"RC(.20)"),
+        ("", "singler-10", steady_g[("both", 357, "singler-10")], r"SingleR(.1)"),
+        ("456-Clean", "bud-4-4", ov_g[("none", 456, "bud-4-4")], r"Bud(4,4)"),
+        ("", "ratecap-20", ov_g[("none", 456, "ratecap-20")], r"RC(.20)"),
+        ("", "early-4-0", ov_g[("none", 456, "early-4-0")], r"Early(4,0)"),
+        ("", "fix-d17", ov_g[("none", 456, "fix-d17")], r"Fix($1.7p_{90}$)"),
+        ("", "fix-p90", ov_g[("none", 456, "fix-p90")], r"Fix($p_{90}$)"),
+    ]
+    for cond, _, grp, pname in t1_rows:
+        m99, _, _, ci99 = med_ci(grp, "p99_us", 1e-3)
+        m999, _, _, _ = med_ci(grp, "p999_us", 1e-3)
+        mrps, _, _, _ = med_ci(grp, "replicas_per_success")
+        mlp, _, _, _ = med_ci(grp, "losers_p99")
+        pk = max(int(r["peak_outstanding_losers"]) for r in grp)
+        prefix = f"\\midrule\n{cond}" if cond and t1_lines else cond
+        t1_lines.append(
+            f"{prefix} & {pname} & {m99:.1f} [{ci99['lo']:.1f},{ci99['hi']:.1f}] & "
+            f"{m999:.1f} & {mrps:.3f} & {mlp:.1f}/{pk} \\\\"
+        )
+    t1_lines.append(r"\bottomrule")
+    (OUT_DIR / "generated_table1.tex").write_text("\n".join(t1_lines) + "\n")
+
+    # Table II: Analytic Saturation Model Validation
+    t2_lines = []
+    pred_lookup = {(p["rate"], p["label"]): p for p in rep["analytic_model"]["predictions"]}
+    names = {"lb": "Less-busy", "bud-4-4": "Budget (4,4)", "ratecap-20": r"Rate-Cap ($\beta{=}0.20$)",
+             "early-4-0": "Early-Rel (4,0)", "fix-d17": r"Fixed ($1.7p_{90}$)", "fix-p90": r"Fixed ($p_{90}$)"}
+    for rate in (456, 526):
+        first_in_rate = True
+        for lbl in ("lb", "bud-4-4", "ratecap-20", "early-4-0", "fix-d17", "fix-p90"):
+            p = pred_lookup[(rate, lbl)]
+            prefix = (r"\midrule" + "\n" + str(rate)) if (first_in_rate and t2_lines) else (str(rate) if first_in_rate else "")
+            first_in_rate = False
+            t2_lines.append(
+                f"{prefix} & {names[lbl]} & {p['obs_rep_suc']:.3f} & "
+                f"{p['collapse_threshold_rate']:.1f} & {p['obs_goodput']:.1f} & {p['pred_goodput']:.1f} \\\\"
+            )
+    t2_lines.append(r"\bottomrule")
+    (OUT_DIR / "generated_table2.tex").write_text("\n".join(t2_lines) + "\n")
+
+    # Export TeX macros
+    m_model = rep["analytic_model"]
+    macros = {
+        "ConfTotalRuns": f"{tot_runs:,}",
+        "ConfTotalLogical": f"{tot_lr:,}",
+        "ConfTotalReplicas": f"{tot_rr:,}",
+        "ConfTotalGB": f"{tot_bytes / 1e9:.1f}",
+        "ConfFailCount": str(tot_fail + tot_inv),
+        "CalOneSixMax": str(cal16["combined_lb_iops"]),
+        "CalOneSixPnine": f"{cal16['p90_us'] / 1000.0:.2f}",
+        "CalNvmeMax": f"{calnv['combined_lb_iops']:,}",
+        "CalNvmePnine": str(calnv["p90_us"]),
+        "ModelCapSingle": f"{m_model['c_single_iops']:.1f}",
+        "ModelAlpha": f"{m_model['seek_merge_alpha']:.3f}",
+        "ModelRMSE": f"{m_model['goodput_rmse']:.2f}",
+        "ModelRsq": f"{m_model['goodput_r2']:.4f}",
     }
-    (PAPER / "metrics_digest.json").write_text(json.dumps(digest, indent=2) + "\n", encoding="utf-8")
-    print(f"Generated 7 figures and metrics ({total_runs} runs, {total_logical:,} logical reads).")
+    (OUT_DIR / "generated_metrics.tex").write_text(
+        "\n".join(f"\\newcommand{{\\{k}}}{{{v}}}" for k, v in macros.items()) + "\n"
+    )
+    print("Generated 6 PDFs, Table I, Table II, and generated_metrics.tex cleanly.")
 
 
 if __name__ == "__main__":
-    build_fig1()
-    build_fig2()
-    build_fig3()
-    bd = build_fig4()
-    build_fig5()
-    build_fig6()
-    build_fig7()
-    write_tex_metrics(bd)
+    main()

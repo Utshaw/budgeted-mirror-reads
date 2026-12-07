@@ -1,99 +1,99 @@
 \section{Evaluation}
 \label{sec:evaluation}
 
-\ifanonymous
-All reported measurements come from one unified 10~s $\times$ 5 native Linux run (medians across 5 repetitions; brackets denote min--max).
-\else
-All measurements come from a single unified 10~s $\times$ 5 benchmark suite recorded in our repository\footnote{\url{https://github.com/Utshaw/budgeted-mirror-reads}} at commit \texttt{116c55f} (medians across 5 repetitions).
-\fi
+Closed-loop depth-16 calibration on the 16~GiB HDD span yielded single-drive throughput of 298.5 (Drive~A) and 294.7~reads/s (Drive~B), combined \texttt{less-busy} capacity \CalOneSixMax{}~reads/s, and moderate-load (298/s) quantiles $p_{50}{=}12.24$, $p_{75}{=}16.60$, $p_{90}{=}\CalOneSixPnine{}$, and $p_{95}{=}28.60$~ms (more than double the 9.57~ms depth-8 512~MiB $p_{90}$). Offline \texttt{SingleR} optimization over this CDF gave $(d^*{=}22.51\text{ ms}, q^*{=}0.910)$ at $\beta{=}0.10$, $(17.84\text{ ms}, 0.975)$ at $\beta{=}0.20$, and $(14.36\text{ ms}, 1.0)$ at $\beta{=}0.35$. On Samsung 970~EVO NVMe, capacity reached \CalNvmeMax{}~reads/s with $p_{90}{=}\CalNvmePnine{}~\mu$s. Across all \ConfTotalRuns{} conference runs (\ConfTotalLogical{} logical operations, \ConfTotalReplicas{} replica operations, \ConfTotalGB{}~GB), zero logical failures and zero invalid payload reads occurred.
 
-\subsection{Platform}
-\label{sec:platform}
-Experiments ran on Ubuntu~24.04.5~LTS (Linux kernel~7.0.0-44-generic, x86-64) on an Intel Core~i7-9700 (8~logical CPUs), compiled with GCC~13.3 (\texttt{-O2}) and \texttt{liburing}~2.5. Drives~A and~B are identical 1~TB SATA HDDs (\texttt{WDC WD10EZEX-75WN4A0}, \texttt{/dev/sda2} and \texttt{/dev/sdb2}) mounted as \texttt{ntfs3} on ATA ports~3 and~4 of a shared SATA controller (\texttt{0000:00:17.0}) using \texttt{mq-deadline} (queue depth~32). Each drive holds one verified 512~MiB replica file and one distinct 512~MiB interference file, with device caches enabled.
+\subsection{Steady-State Findings: Delay Tuning vs.\ Rate Caps (H1)}
+\label{sec:eval-h1}
 
-\subsection{Unified Workload, Calibration, and Matrix}
-\label{sec:workload}
-Single-drive depth-1 calibration over 5 repetitions yielded median p99 latencies of \CalDriveAPnn{}~ms (\CalDriveARate{}~reads/s mean) on Drive~A and \CalDriveBPnn{}~ms (\CalDriveBRate{}~reads/s) on Drive~B. These locked offered rates at \RateLow{}~reads/s (light, 35\% of combined capacity, 1,200~requests/run) and \RateHigh{}~reads/s (moderate, 70\%, 2,400~requests/run) across 10~s traces with seed~720. An independent paced \texttt{less-busy} trace selected $\Delta$ quantiles $p_{75}{=}8.007$, $p_{90}{=}9.566$, and $p_{95}{=}10.207$~ms.
-
-We executed all policies together in one rotated matrix (32~configurations $\times$ 9~conditions $\times$ 5~repeats = \TotalRuns{} runs) at identical per-rate arrival hashes:
-\begin{itemize}
-    \item \textbf{Baselines \& $\Delta$ sweep:} \texttt{round-robin}, \texttt{less-busy}, and \texttt{fixed} across $\Delta \in \{p_{75}, p_{90}, p_{95}, 12.5, 16.0, 22.0\text{ ms}\}$.
-    \item \textbf{Budget grid \& $\Delta$ sweep:} $P \in \{1,2,4\} \times T \in \{1,2,4,0\}$ at $\Delta{=}p_{90}$, plus $(P{=}2,T{=}1)$ and $(P{=}4,T{=}4)$ across $\Delta \in \{p_{75}, p_{95}, 12.5\text{ ms}\}$.
-    \item \textbf{Early release:} \texttt{budget-early} across $P \in \{1,2,4\} \times T \in \{1,0\}$ at $\Delta{=}p_{90}$.
-\end{itemize}
-Steady interference uses two background \texttt{O\_DIRECT} \texttt{preadv} workers per affected disk after a 200~ms warmup; the transition condition at \RateHigh{}~reads/s starts with Drive~A busy and activates Drive~B's workers at \TransMinS{}--\TransMaxS{}~s.
-
-\subsection{Baseline Results Across 10~s $\times$ 5 Runs (RQ1)}
-\label{sec:results-baselines}
-Fig.~\ref{fig:norm-bars} compares the core policies at $\Delta{=}p_{90}$ with 5-repeat min--max error bars, and Table~\ref{tab:summary} highlights key operating points alongside $\Delta$-tuned settings.
+Fig.~\ref{fig:pareto} plots the 16~GiB equal-cost Pareto plane across four steady conditions (12~s $\times$ 10 repeats), Fig.~\ref{fig:hygiene} (left) shows individual per-repeat scatter with 95\% bootstrap CIs, and Table~\ref{tab:summary} lists matched operating points.
 
 \begin{figure*}[t]
     \centering
-    \includegraphics[width=\textwidth]{figures/fig3_normalized_bars.pdf}
-    \caption{\textbf{Normalized p99 latency and replica I/O across all eight steady-state conditions (10~s $\times$ 5).} Left: p99 normalized to less-busy-first ($1.0$); \texttt{*} marks a single cold-start repeat-0 spike (363.78~ms, 17.4$\times$) on 120-None round-robin capped at $4.35\times$. Right: replica reads per logical success. Error bars show 5-repeat min--max.}
-    \label{fig:norm-bars}
+    \includegraphics[width=\textwidth]{figures/fig1_steady_pareto.pdf}
+    \caption{\textbf{Steady-state equal-cost Pareto comparison on 16~GiB mirrored HDDs (12~s $\times$ 10 repeats, 95\% bootstrap CIs).} Raising fixed $\Delta$ ($1.3\text{--}2.3\times p_{90}$) or running online \texttt{adaptive} outperforms Finagle-style \texttt{rate-cap} and offline \texttt{SingleR} across all regimes, while \texttt{Bud(4,4)} tracks the frontier at $L \le 4$.}
+    \label{fig:pareto}
+\end{figure*}
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig2_per_repeat_hygiene.pdf}
+    \caption{\textbf{Per-repeat stability (left) and Phase~1 stall root-cause forensics (right).} Left: all 10 individual repeats with median and 95\% bootstrap CI whiskers. Right: cold-head-wake stall (458~ms) vs.\ warm 6,000-read trace revealing deterministic 36.3--50.7~ms spikes every 10.046~s.}
+    \label{fig:hygiene}
 \end{figure*}
 
 \begin{table}[t]
 \centering
-\caption{Selected Median Operating Points (10~s $\times$ 5 Repetitions)}
+\caption{Matched Operating Points (16~GiB, 10 Repeats, 95\% Bootstrap CIs)}
 \label{tab:summary}
 \scriptsize
-\setlength{\tabcolsep}{2.5pt}
-\begin{tabular}{@{}llrrr@{}}
+\setlength{\tabcolsep}{1.8pt}
+\begin{tabular}{@{}llrrrr@{}}
 \toprule
-Rate, Interf. & Policy ($P, T, \Delta$) & p99 (ms) & Rep./Suc. & Max L \\
+Cond. & Policy & p99 (ms) [95\% CI] & p99.9 & Rep./Suc. & $L_{p99}$/$L_{\max}$ \\
 \midrule
 \input{generated_table1}
 \end{tabular}
 \end{table}
 
-\textbf{Light load (\RateLow{}~reads/s).} Under single-drive interference, $P{=}2, T{=}1$ at $p_{90}$ cuts median p99 relative to less-busy-first by \RedLightA\% on Drive~A (35.49 to 24.91~ms, 1.137$\times$ replicas) and \RedLightB\% on Drive~B (35.78 to 23.04~ms, 1.136$\times$), cutting duplicate overhead by more than half versus $p_{90}$ fixed-delay (1.297--1.307$\times$). Under 120-Both, $p_{90}$ fixed-delay drops p99 to 33.46~ms at 1.604$\times$, whereas $P{=}2, T{=}1$ achieves 42.92~ms at 1.166$\times$. Note that 120-None round-robin shows one cold repeat-0 outlier (363.78~ms across initial arrivals) while maintaining a 10.69~ms median.
+\textbf{Delay tuning beats stateless rate capping at equal cost (H1 holds).} Under light dual contention (198-Both, Fig.~\ref{fig:pareto} top-right), tuned fixed-delay $\Delta{=}1.7p_{90}$ (39.7~ms) achieves 79.8~ms [77.7, 82.6] $p_{99}$ at 1.198$\times$ replicas, outperforming equal-cost Finagle \texttt{rate-cap} ($\beta{=}0.20$: 103.4~ms [97.9, 107.6] at 1.200$\times$) by \textbf{$-$24.4\%} (95\% CI [$-$25.7\%, $-$15.2\%]). Wait-based selectivity explains the gap: \texttt{fix-d17} skips routine seeks and hedges genuine tail outliers, whereas \texttt{ratecap-20} triggers blindly at $p_{90}$ until tokens exhaust and starves late outliers. Drain-bounded \texttt{bud-4-4} (82.4~ms at 1.228$\times$, $L_{\max}{=}4$) closely matches \texttt{fix-d17} (within bootstrap CI [$-$8.3\%, +1.4\%]) while still beating \texttt{ratecap-20} by $-$18.3\% [$-$22.5\%, $-$12.2\%].
 
-\textbf{Moderate load (\RateHigh{}~reads/s).} Without interference (240-None), three of five less-busy repeats hold $\sim$12.2--12.6~ms while two hit periodic $\sim$48--50~ms HDD stalls (range 12.16--49.59~ms); unthrottled $p_{90}$ hedging adds 34.3\% extra I/O (26.16~ms median) while $T{=}1$ limits amplification to 1.050$\times$ (though hitting the same intermittent repeats). Under 240-Both, $p_{90}$ fixed-delay cuts p99 by \RedModBothFix\% (39.76 vs.\ 60.02~ms) at 1.605$\times$ replicas, whereas $T{=}1$ remains at 57.00--59.04~ms (1.047--1.049$\times$).
+\textbf{Offline SingleR fails under load shift; adaptive $\Delta$ excels.} At moderate 72\% load (357-A and 357-Both), single-read queuing pushes primary latencies past calibration quantiles. Consequently, offline \texttt{SingleR} ($d^*{=}14.4\text{--}22.5$~ms calibrated at 298/s) floods disks to 1.57--1.84$\times$ replicas and degrades $p_{99}$ to 191.4--400.7~ms, worse than no hedging (\texttt{lb}: 149.9~ms). Meanwhile, raising fixed $\Delta$ to $2.3p_{90}$ (53.7~ms) reaches 100.1~ms (357-A) and 123.9~ms (357-Both), and online \texttt{adapt-13} ($1.3\hat{p}_{90}$) cuts $p_{99}$ by $-$12.5\% [$-$14.7\%, $-$9.2\%] on 357-A and $-$15.2\% [$-$18.4\%, $-$4.6\%] on 357-Both at just 1.060--1.065$\times$ I/O. Tight queue gating ($T{=}1$ in \texttt{bud-2-1}) throttles back near saturation (1.000$\times$) cleanly without hurting \texttt{lb}.
 
-\subsection{Why $T{=}1$ Starves Under Saturation (RQ1, RQ2)}
-\label{sec:analysis}
-Fig.~\ref{fig:breakdown} replays per-replica logs to classify requests still pending at $\Delta{=}9.566$~ms into issued hedges, permit denials ($P$), and threshold denials ($T$). Under 120-A, $P{=}2, T{=}1$ issues 164 hedges (200 denied by $T$, 0 by $P$) with a 55.8\% hedge win rate and max 2 losers, versus 368 hedges (27.7\% win rate, max 4 losers) for fixed-delay. Under 240-AB, the alternate drive nearly always holds a foreground read: $T{=}1$ denies 1,085--1,354 eligible hedges by threshold ($0$ permit denials for $P{=}2,4$), starving recovery to 112--117 duplicates, whereas fixed-delay issues 1,453 hedges (38.3\% win rate) at the cost of up to 9 concurrent unfinished losers.
-
-\begin{figure*}[t]
-    \centering
-    \includegraphics[width=\textwidth]{figures/fig4_hedge_breakdown.pdf}
-    \caption{\textbf{Hedge replay breakdown explaining $T{=}1$ saturation starvation (10~s $\times$ 5).} Left: eligible slow reads at $\Delta{=}p_{90}$ split into issued hedges, permit denials ($P$), and threshold denials ($T$). Middle: hedge win rate. Right: max peak unfinished losers across 5 repeats.}
-    \label{fig:breakdown}
-\end{figure*}
-
-\subsection{Sensitivity ($\Delta$, $P \times T$) and Early-Release Ablation (RQ2)}
-\label{sec:sensitivity}
-\textbf{Transition dynamics.} Fig.~\ref{fig:transition-ts} tracks 1~s windowed p95 latency across the 5.00~s transition at 240~reads/s. During Phase~1 (Drive~A busy), $P{=}2, T{=}1$ and $P{=}4, T{=}4$ match fixed-delay ($\sim$20~ms p95). Once Drive~B activates, $T{=}1$ collapses onto less-busy-first (57.9--60.4~ms Phase-2 p99), while relaxing to $P{=}4, T{=}4$ recovers Phase-2 p99 to 44.75~ms (1.522$\times$, max 4 losers vs.\ 8 for fixed $p_{90}$ at 39.79~ms).
-
-\begin{figure}[t]
-    \centering
-    \includegraphics[width=\linewidth]{figures/fig5_transition_timeseries.pdf}
-    \caption{\textbf{Latency across the 5.00~s transition at \RateHigh{}~reads/s (10~s $\times$ 5).} Median and min--max bands of 1~s windowed p95 latency ($\approx$240~reqs/bin).}
-    \label{fig:transition-ts}
-\end{figure}
-
-\textbf{Equal-cost Pareto comparison vs.\ $\Delta$ tuning.} Fig.~\ref{fig:pareto} plots median p99 against replica reads per success across our full $\Delta \in \{8.007, 9.566, 10.207, 12.5, 16.0, 22.0\}$~ms sweep. On 120-A, raising fixed-delay $\Delta$ to 16.0~ms yields 24.31~ms at 1.112$\times$ (matching 120-B's 24.58~ms at 1.107$\times$), landing directly alongside $P{=}2, T{=}1$ at $p_{90}$ (24.91~ms at 1.137$\times$). Under dual-drive interference (120-Both and 240-Both) and 240-A, \emph{increasing $\Delta$ in fixed-delay strictly dominates $p_{90}$-gated budgeting at equal replica cost}: at $\sim$1.19$\times$ replicas on 240-Both, $\Delta{=}22.0$~ms achieves 43.22~ms versus 50.11~ms for $P{=}1, T{=}4$, and at $\sim$1.14$\times$ on 240-A, $\Delta{=}16.0$~ms reaches 28.04~ms versus 34.06~ms for $P{=}2, T{=}1$ (1.090$\times$). Waiting longer selectively filters routine 6--15~ms seeks after observing actual stalls, whereas early-$p_{90}$ triggers ration reads unselectively. Pairing $\Delta{=}12.5$~ms with $P{=}4, T{=}4$ tracks fixed-delay's Pareto frontier (22.45~ms at 1.178$\times$ on 120-A; 43.69~ms at 1.417$\times$ on 240-Both) while capping max losers at 3--4 instead of 7--9.
+\subsection{Overload Collapse, Metastability, and Loser Bounds (H2)}
+\label{sec:eval-h2}
 
 \begin{figure*}[t]
     \centering
-    \includegraphics[width=\textwidth]{figures/fig6_pareto_delta.pdf}
-    \caption{\textbf{Equal-cost Pareto frontiers across swept $\Delta$, $P$, and $T$ (10~s $\times$ 5).} Lower-left is better. Labels denote fixed-delay $\Delta$ (ms or quantile). Increasing fixed-delay $\Delta$ (16--22~ms) matches light single-drive budgeting and outperforms $p_{90}$-gated $(P,T)$ under dual-drive contention, while $(P{=}4, T{=}4, 12.5\text{ ms})$ tracks the frontier with strictly bounded losers ($\le 4$).}
-    \label{fig:pareto}
+    \includegraphics[width=\textwidth]{figures/fig3_overload_collapse.pdf}
+    \caption{\textbf{H2 overload collapse across 45\%--106\% of 16~GiB capacity (clean drives, 10 repeats, 95\% CIs).} Left: $p_{99}$ latency (log scale). Middle: sustained goodput vs.\ analytic Eq.~\eqref{eq:collapse} predictions ($R^2{=}\ModelRsq{}$). Right: time-weighted $L_{p99}$ and max peak losers $L_{\max}$ at 456~reads/s.}
+    \label{fig:overload}
 \end{figure*}
 
-\textbf{Full $P \times T$ interaction and early-release ablation.} Fig.~\ref{fig:pt-early} (left) presents the complete $3 \times 4$ $(P, T)$ grid on 240-Both at $p_{90}$. Raising $T$ from 1 to 2 and 4 relieves dual-drive starvation monotonically across all $P$ ($P{=}4$: 58.1 $\to$ 51.2 $\to$ 41.7~ms), confirming $T$ governs access to dual-busy disks while $P$ bounds concurrent losers cleanly at 1, 2, and 4.
+\begin{table}[t]
+\centering
+\caption{Analytic Model Predictions vs.\ Measured 16~GiB Clean Overload ($C_{\text{single}}{=}\ModelCapSingle{}$/s, $\alpha{=}\ModelAlpha{}$, RMSE$=$\ModelRMSE{}/s, $R^2{=}\ModelRsq{}$)}
+\label{tab:model}
+\scriptsize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{@{}rlrrrr@{}}
+\toprule
+Rate & Policy & Rep./Suc. & $\lambda_{\text{crit}}$ & Obs.\ Goodput & Pred.\ Goodput \\
+\midrule
+\input{generated_table2}
+\end{tabular}
+\end{table}
 
-Fig.~\ref{fig:pt-early} (right) compares permit-until-drain against \texttt{budget-early} across p99, replicas, and max peak losers ($L$). Far from merely violating an architectural bound, early release destabilizes \emph{duplicate control}: under $T{=}0$ on 240-Both, $P{=}1$ jumps from 1.20$\times$ to 1.41$\times$ replicas and $P{=}2$ (39.1~ms at 1.57$\times$, $L{=}9$) collapses onto unthrottled fixed-delay (39.8~ms at 1.61$\times$, $L{=}9$). In transition Phase~2, early release ($P{=}4, T{=}0$) reaches $L{=}$\EarlyTrMaxLos{} residual losers (vs.\ $4$ for drain) while achieving no Pareto improvement over holding permits until drain (e.g., 240-Both: 45.15~ms at 1.412$\times$ vs.\ 45.91~ms at 1.359$\times$ for $P{=}2$ drain). Even under $T{=}1$, early release breaks permit bounds ($L{=}2$--$3$ at $P{=}1$) with statistically indistinguishable p99.
+\textbf{Drain budgets prevent 19.4$\times$ overload collapse (H2 holds).} Fig.~\ref{fig:overload} sweeps offered load from 223 to 526~reads/s without background noise. Below 75\% capacity (223--372/s), hedging remains stable; by 92\% capacity (456/s), however, every unguarded hedging variant collapses into self-sustaining queue saturation: \texttt{fix-p90} jumps to \textbf{2,507.0~ms} $p_{99}$ (+1,771\% vs.\ \texttt{lb}) and loses 17.7\% goodput (375.0 vs.\ 454.5~reads/s) while accumulating $L_{p99}{=}27.5$ residual losers ($L_{\max}{=}33$). Even the steady-state Pareto winner \texttt{fix-d17} explodes to \textbf{1,391.6~ms} (407.0~reads/s, $L_{p99}{=}16.0$), Finagle \texttt{ratecap-20} degrades to \textbf{445.7~ms} (440.5~reads/s, $L_{p99}{=}8.0$), and releasing permits early (\texttt{early-4-0}) jumps to \textbf{1,217.9~ms} (413.1~reads/s, $L_{\max}{=}26$). In contrast, drain-accounted \texttt{bud-4-4} (129.1~ms, $L_{p99}{=}0.0$), \texttt{bud-2-1} (130.7~ms), and \texttt{adapt-bud-4-4} (131.5~ms) maintain full 454.2--454.5~reads/s goodput. Table~\ref{tab:model} shows Eq.~\eqref{eq:collapse} captures both collapse thresholds and goodput across all rates with RMSE$=$\ModelRMSE{}~reads/s and $R^2{=}\ModelRsq{}$.
 
 \begin{figure*}[t]
     \centering
-    \includegraphics[width=\textwidth]{figures/fig7_pt_early.pdf}
-    \caption{\textbf{Full $P \times T$ interaction and permit-release ablation on 240-Both (10~s $\times$ 5).} Left: median p99, replicas/success, and max unfinished losers ($L$) across all 12 $(P,T)$ cells at $\Delta{=}p_{90}$. Right: p99 vs.\ replicas comparing permit-until-drain against early release; early release yields no Pareto advantage while inflating replica usage and spiking peak losers ($L{=}6$--$9$, up to \EarlyTrMaxLos{} in transition).}
-    \label{fig:pt-early}
+    \includegraphics[width=\textwidth]{figures/fig4_stall_burst_recovery.pdf}
+    \caption{\textbf{Dynamic H2 behavior under transient stall bursts (left/middle) and bursty Poisson arrivals (right).} Left/Middle: 1~s windowed $p_{99}(t)$ and mean in-flight losers $L_{\mathrm{mean}}(t)$ around a [6,12]~s dual-drive burst (422~reads/s). Right: 322~reads/s base with periodic 694~reads/s arrival bursts (1.5~s every 5~s).}
+    \label{fig:stall}
 \end{figure*}
 
-\subsection{Correctness and Accounting}
-\label{sec:accounting}
-Across all \TotalRuns{} runs in the unified suite, the engine completed \TotalLogicalReads{} logical reads and \TotalReplicaReads{} replica reads (\TotalReplicaBytes{}~bytes) with zero failed logical reads and zero invalid replica payloads. Log validation confirms every run enforced the 32-read physical cap and its active permit limit (for both \texttt{budget} and \texttt{budget-early}), drained all requests to zero outstanding reads and zero held permits at exit, and strictly bounded peak residual losers to $\le P$ under permit-until-drain.
+\textbf{Metastable non-recovery after transient stalls and bursts.} Fig.~\ref{fig:stall} reveals the temporal mechanism behind collapse. During a 6~s dual-drive stall burst (422~reads/s, \texttt{conf-16g-stall}), \texttt{bud-4-4}, \texttt{adapt-bud-4-4}, and \texttt{lb} absorb the 1.05--1.12~s spike and snap completely back to baseline (106.6--108.3~ms in the final 1~s bin, $L_{\text{mean}}{=}0$). Conversely, \texttt{early-2-0} (664.9~ms, $L_{\text{mean}}{=}3.76$) and \texttt{ratecap-20} (777.8~ms, $L_{\text{mean}}{=}3.45$) fail to drain, while \texttt{fix-d17} (1,551.7~ms) and \texttt{fix-p90} (rising from 2,026 to \textbf{2,990.1~ms} at $t{=}19.5$~s with 17.7 mean residual losers) enter full metastable failure~\cite{bronson2021metastable} long after the stressor ends. On bursty arrivals (322~reads/s base + 694~reads/s bursts, Fig.~\ref{fig:stall} right), \texttt{bud-2-1} achieves the lowest $p_{99}$ under Drive~A contention (681.0~ms vs.\ 705.3~ms \texttt{lb}), whereas \texttt{fix-p90} degrades 3.0--3.4$\times$ (1,887--2,039~ms).
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig5_nvme_cancel.pdf}
+    \caption{\textbf{NVMe hardware contrast (left) and empirical \texttt{io\_uring\_prep\_cancel} microbenchmark (right).} Left: On Samsung 970~EVO (\texttt{ext4}), \texttt{bud-4-4} cuts clean 131k/s $p_{99}$ by 57\% (0.58 to 0.25~ms) while unbounded/early/rate-capped policies collapse. Right: Default \texttt{O\_DIRECT} cancels return 100\% \texttt{-ENOENT}; forcing \texttt{IOSQE\_ASYNC} cancels queued \texttt{io-wq} work but hurts end-to-end throughput/tail.}
+    \label{fig:cancel}
+\end{figure*}
+
+\textbf{Cancellation efficacy (HDD vs.\ NVMe).} Fig.~\ref{fig:cancel} (right) validates our non-cancelling model with hardware data from \texttt{cancel\_probe}. At queue depth~16, default \texttt{O\_DIRECT} cancels return \textbf{100\% \texttt{-ENOENT}} on both HDD (240/240, despite reads draining 17.35~ms median later) and NVMe (1,600/1,600). Forcing \texttt{IOSQE\_ASYNC} intercepts 100\% of queued \texttt{io-wq} software backlog on HDD and 74.3\% on NVMe (with 24.9\% \texttt{-EALREADY}), but adds worker-pool punting overhead to every request. In live mirrored runs (\texttt{conf-16g-cancel}, 372-Both), \texttt{fix-cancel} (436.2~ms) and \texttt{fix-async-cancel} (415.3~ms, 53 total \texttt{-ECANCELED} reaps across 100 runs) fail to prevent 1.68$\times$ saturation compared to \texttt{bud-cancel}/\texttt{bud-nocancel} (154.5/157.9~ms at 1.012--1.013$\times$).
+
+\subsection{Generalization: Media Contrast, Mixed R/W, and Traces (H3)}
+\label{sec:eval-h3}
+
+\textbf{Samsung 970~EVO NVMe contrast (270$\times$ latency shift).} Fig.~\ref{fig:cancel} (left) shows NVMe behavior under clean (131,483/s), noisy (131k-A), and saturated (198,236/s) offered loads. At 131k clean, \texttt{bud-4-4} with $1.3p_{90}$ ($\sim$111~$\mu$s) cuts $p_{99}$ by \textbf{57\%} (0.58 to \textbf{0.25~ms}, $p_{99.9}$ 0.81 to \textbf{0.34~ms}) at 1.001$\times$ replicas and $L_{\max}{=}3$. Under identical clean load, \texttt{ratecap-20} jumps 31$\times$ (18.08~ms), \texttt{early-4-0} jumps to 166.9~ms, and \texttt{fix-p90} / \texttt{fix-async-can} collapse to 269.5--275.1~ms (-21\% goodput) despite 122,373 NVMe \texttt{-ECANCELED} completions!
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]{figures/fig6_generalization.pdf}
+    \caption{\textbf{Generalization across storage spans/media (left), mixed 70/30 R/W (middle), and locality+write traces (right).} Calibrated $k \cdot p_{90}$ rules and \texttt{adapt-bud} transfer across a 32$\times$ HDD span growth and 270$\times$ HDD-to-NVMe speed gap while protecting 70/30 R/W and Zipf+sequential workloads.}
+    \label{fig:gen}
+\end{figure*}
+
+\textbf{Span transfer, 70/30 R/W, and locality traces (H3 holds).} Fig.~\ref{fig:gen} (left) compares normalized $p_{99}$ across 512~MiB HDD ($p_{90}{=}22.5$~ms at depth~16), 16~GiB HDD ($p_{90}{=}23.4$~ms), and 970~EVO NVMe ($p_{90}{=}85~\mu$s): scaling $\Delta = 1.0\text{--}1.7\,p_{90}$ or pairing \texttt{adapt-bud-4-4} preserves 15--57\% tail cuts without per-drive hand-tuning. Under mixed 70/30 read/write traffic (Fig.~\ref{fig:gen} middle), mirrored writes double per-write I/O demand; at 198/s noisy~A, \texttt{bud-4-4-rw} cuts $p_{99}$ from 89.0 to 60.6~ms, while at 357/s writes already saturate queues so \texttt{fix-p90-rw} degrades to 302.3--321.2~ms ($L_{\max}{=}41$) while \texttt{bud-4-4-rw} holds 158.9--181.4~ms ($L_{\max}{=}4$). Similarly, on the Zipfian+sequential+20\% write trace (Fig.~\ref{fig:gen} right, 357/s), \texttt{bud-4-4-tr} (90.8~ms) and \texttt{adapt-bud-tr} (92.6~ms, 1.033$\times$, $L_{\max}{=}4$) improve noisy-$p_{99}$ over \texttt{lb-tr} (105.2~ms) without suffering \texttt{fix-p90-tr}'s 36--51 concurrent loser buildup.
