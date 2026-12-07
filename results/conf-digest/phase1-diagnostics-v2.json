@@ -1,0 +1,673 @@
+{
+  "uname": {
+    "rc": 0,
+    "stdout": "Linux storagesystems-Precision-3630-Tower 7.0.0-44-generic #44~24.04.1-Ubuntu SMP PREEMPT_DYNAMIC Tue Nov 10 20:33:11 UTC 2 x86_64 x86_64 x86_64 GNU/Linux",
+    "stderr": ""
+  },
+  "lsblk": {
+    "rc": 0,
+    "stdout": "NAME        KNAME     PKNAME  TYPE   SIZE ROTA TRAN   MODEL                     FSTYPE   MOUNTPOINT                             SCHED       RQ-SIZE\nloop0       loop0             loop  66.8M    0                                  squashfs /snap/core24/2124                      none            128\nloop1       loop1             loop 286.4M    0                                  squashfs /snap/firefox/9269                     none            128\nloop2       loop2             loop  66.8M    0                                  squashfs /snap/core24/2307                      none            128\nloop3       loop3             loop     4K    0                                  squashfs /snap/bare/5                           none            128\nloop4       loop4             loop  12.8M    0                                  squashfs /snap/firmware-updater/293             none            128\nloop5       loop5             loop 260.8M    0                                  squashfs /snap/firefox/8863                     none            128\nloop6       loop6             loop  16.5M    0                                  squashfs /snap/firmware-updater/226             none            128\nloop7       loop7             loop 614.5M    0                                  squashfs /snap/gnome-46-2404/164                none            128\nloop8       loop8             loop   616M    0                                  squashfs /snap/gnome-46-2404/184                none            128\nloop9       loop9             loop  91.7M    0                                  squashfs /snap/gtk-common-themes/1535           none            128\nloop10      loop10            loop   402M    0                                  squashfs /snap/mesa-2404/1839                   none            128\nloop11      loop11            loop  11.9M    0                                  squashfs /snap/snap-store/1509                  none            128\nloop12      loop12            loop  11.9M    0                                  squashfs /snap/snap-store/1522                  none            128\nloop13      loop13            loop  50.3M    0                                  squashfs /snap/snapd/27738                      none            128\nloop14      loop14            loop  32.5M    0                                  squashfs /snap/snapd/28332                      none            128\nloop15      loop15            loop   828K    0                                  squashfs /snap/snapd-desktop-integration/391    none            128\nsda         sda               disk 931.5G    1 sata   WDC WD10EZEX-75WN4A0                                                      mq-deadline      64\n\u251c\u2500sda1      sda1      sda     part    16M    1                                                                                  mq-deadline      64\n\u2514\u2500sda2      sda2      sda     part 931.5G    1                                  ntfs     /media/storagesystems/D6CAB02ECAB00CAD mq-deadline      64\nsdb         sdb               disk 931.5G    1 sata   WDC WD10EZEX-75WN4A0                                                      mq-deadline      64\n\u251c\u2500sdb1      sdb1      sdb     part    16M    1                                                                                  mq-deadline      64\n\u2514\u2500sdb2      sdb2      sdb     part 931.5G    1                                  ntfs     /media/storagesystems/20AEB668AEB6365E mq-deadline      64\nnvme0n1     nvme0n1           disk 465.8G    0 nvme   Samsung SSD 970 EVO 500GB                                                 none           1023\n\u251c\u2500nvme0n1p1 nvme0n1p1 nvme0n1 part   500M    0 nvme                             vfat     /boot/efi                              none           1023\n\u251c\u2500nvme0n1p2 nvme0n1p2 nvme0n1 part   128M    0 nvme                                                                             none           1023\n\u251c\u2500nvme0n1p3 nvme0n1p3 nvme0n1 part 360.5G    0 nvme                             ntfs                                            none           1023\n\u251c\u2500nvme0n1p4 nvme0n1p4 nvme0n1 part   4.7G    0 nvme                             ntfs                                            none           1023\n\u2514\u2500nvme0n1p5 nvme0n1p5 nvme0n1 part   100G    0 nvme                             ext4     /                                      none           1023",
+    "stderr": ""
+  },
+  "df": {
+    "rc": 0,
+    "stdout": "Filesystem     Type      Size  Used Avail Use% Mounted on\ntmpfs          tmpfs     1.6G  2.6M  1.6G   1% /run\n/dev/nvme0n1p5 ext4       98G   35G   59G  37% /\ntmpfs          tmpfs     7.8G  4.7M  7.8G   1% /dev/shm\ntmpfs          tmpfs     5.0M   16K  5.0M   1% /run/lock\nefivarfs       efivarfs  256K  100K  152K  40% /sys/firmware/efi/efivars\n/dev/nvme0n1p1 vfat      496M   50M  447M  11% /boot/efi\ntmpfs          tmpfs     1.6G  148K  1.6G   1% /run/user/1000\n/dev/sda2      ntfs3     932G   27G  906G   3% /media/storagesystems/D6CAB02ECAB00CAD\n/dev/sdb2      ntfs3     932G   27G  906G   3% /media/storagesystems/20AEB668AEB6365E",
+    "stderr": ""
+  },
+  "tools": {
+    "fio": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": ""
+    },
+    "mdadm": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": ""
+    },
+    "smartctl": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": ""
+    },
+    "hdparm": {
+      "rc": 0,
+      "stdout": "/usr/sbin/hdparm",
+      "stderr": ""
+    },
+    "nvme": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": ""
+    },
+    "blktrace": {
+      "rc": 1,
+      "stdout": "",
+      "stderr": ""
+    }
+  },
+  "targets": {
+    "a": {
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "findmnt": {
+        "rc": 0,
+        "stdout": "/dev/sda2 ntfs3  rw,nosuid,nodev,relatime,uid=1000,gid=1000,acl,iocharset=utf8,prealloc",
+        "stderr": ""
+      },
+      "parent": "sda"
+    },
+    "b": {
+      "path": "/media/storagesystems/20AEB668AEB6365E/csc720-milestone3-linux/mirror-16g.dat",
+      "findmnt": {
+        "rc": 0,
+        "stdout": "/dev/sdb2 ntfs3  rw,nosuid,nodev,relatime,uid=1000,gid=1000,acl,iocharset=utf8,prealloc",
+        "stderr": ""
+      },
+      "parent": "sdb"
+    }
+  },
+  "sysfs": {
+    "sda": {
+      "scheduler": "none [mq-deadline]",
+      "nr_requests": "64",
+      "read_ahead_kb": "8192",
+      "nomerges": "0",
+      "rotational": "1",
+      "device_queue_depth": "32",
+      "power_control": "on",
+      "smartctl_n": {
+        "rc": 1,
+        "stdout": "",
+        "stderr": "sudo: a password is required"
+      },
+      "hdparm_I_n": {
+        "rc": 1,
+        "stdout": "",
+        "stderr": "sudo: a password is required"
+      }
+    },
+    "sdb": {
+      "scheduler": "none [mq-deadline]",
+      "nr_requests": "64",
+      "read_ahead_kb": "8192",
+      "nomerges": "0",
+      "rotational": "1",
+      "device_queue_depth": "32",
+      "power_control": "on",
+      "smartctl_n": {
+        "rc": 1,
+        "stdout": "",
+        "stderr": "sudo: a password is required"
+      },
+      "hdparm_I_n": {
+        "rc": 1,
+        "stdout": "",
+        "stderr": "sudo: a password is required"
+      }
+    }
+  },
+  "jitter": {
+    "a": {
+      "reads": 2000,
+      "warmup_reads": 0,
+      "p50_ms": 7.398,
+      "p90_ms": 10.957,
+      "p99_ms": 12.177,
+      "p999_ms": 85.523,
+      "max_ms": 473.752,
+      "spike_count_ge_threshold": 3,
+      "first_20_spikes": [
+        {
+          "idx": 0,
+          "t_s": 0.0,
+          "off_mib": 5093.19,
+          "ms": 473.752
+        },
+        {
+          "idx": 167,
+          "t_s": 1.7451,
+          "off_mib": 11169.91,
+          "ms": 85.523
+        },
+        {
+          "idx": 1326,
+          "t_s": 10.4685,
+          "off_mib": 15442.01,
+          "ms": 43.666
+        }
+      ],
+      "all_spikes": [
+        {
+          "idx": 0,
+          "t_s": 0.0,
+          "off_mib": 5093.19,
+          "ms": 473.752
+        },
+        {
+          "idx": 167,
+          "t_s": 1.7451,
+          "off_mib": 11169.91,
+          "ms": 85.523
+        },
+        {
+          "idx": 1326,
+          "t_s": 10.4685,
+          "off_mib": 15442.01,
+          "ms": 43.666
+        }
+      ]
+    },
+    "b": {
+      "reads": 2000,
+      "warmup_reads": 0,
+      "p50_ms": 7.579,
+      "p90_ms": 10.874,
+      "p99_ms": 12.277,
+      "p999_ms": 43.914,
+      "max_ms": 458.714,
+      "spike_count_ge_threshold": 3,
+      "first_20_spikes": [
+        {
+          "idx": 0,
+          "t_s": 0.0,
+          "off_mib": 5093.19,
+          "ms": 458.714
+        },
+        {
+          "idx": 1,
+          "t_s": 0.4588,
+          "off_mib": 415.89,
+          "ms": 26.994
+        },
+        {
+          "idx": 1319,
+          "t_s": 10.4572,
+          "off_mib": 8160.52,
+          "ms": 43.914
+        }
+      ],
+      "all_spikes": [
+        {
+          "idx": 0,
+          "t_s": 0.0,
+          "off_mib": 5093.19,
+          "ms": 458.714
+        },
+        {
+          "idx": 1,
+          "t_s": 0.4588,
+          "off_mib": 415.89,
+          "ms": 26.994
+        },
+        {
+          "idx": 1319,
+          "t_s": 10.4572,
+          "off_mib": 8160.52,
+          "ms": 43.914
+        }
+      ]
+    }
+  },
+  "warm_jitter": {
+    "a": {
+      "reads": 6000,
+      "warmup_reads": 128,
+      "p50_ms": 7.583,
+      "p90_ms": 10.989,
+      "p99_ms": 12.179,
+      "p999_ms": 12.878,
+      "max_ms": 47.169,
+      "spike_count_ge_threshold": 4,
+      "first_20_spikes": [
+        {
+          "idx": 1194,
+          "t_s": 9.0078,
+          "off_mib": 8769.29,
+          "ms": 47.169
+        },
+        {
+          "idx": 2508,
+          "t_s": 19.0497,
+          "off_mib": 13471.55,
+          "ms": 43.688
+        },
+        {
+          "idx": 3820,
+          "t_s": 29.0905,
+          "off_mib": 15221.39,
+          "ms": 37.224
+        },
+        {
+          "idx": 5127,
+          "t_s": 39.1293,
+          "off_mib": 4291.52,
+          "ms": 41.276
+        }
+      ],
+      "all_spikes": [
+        {
+          "idx": 1194,
+          "t_s": 9.0078,
+          "off_mib": 8769.29,
+          "ms": 47.169
+        },
+        {
+          "idx": 2508,
+          "t_s": 19.0497,
+          "off_mib": 13471.55,
+          "ms": 43.688
+        },
+        {
+          "idx": 3820,
+          "t_s": 29.0905,
+          "off_mib": 15221.39,
+          "ms": 37.224
+        },
+        {
+          "idx": 5127,
+          "t_s": 39.1293,
+          "off_mib": 4291.52,
+          "ms": 41.276
+        }
+      ]
+    }
+  },
+  "cancel_probe": [
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 1,
+      "delay_us": 0,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=1 cancel_delay_us=0 cancels=30 ok=0 ealready=0 enoent=30 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=6.84552 drain_p99_ms=20.9051 probe_nocancel_p50_ms=7.59685 probe_nocancel_p99_ms=18.0756 probe_cancel_p50_ms=9.08703 probe_cancel_p99_ms=20.171",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 1,
+      "delay_us": 200,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=1 cancel_delay_us=200 cancels=30 ok=0 ealready=0 enoent=30 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=6.86837 drain_p99_ms=11.3764 probe_nocancel_p50_ms=14.4965 probe_nocancel_p99_ms=21.8407 probe_cancel_p50_ms=14.4359 probe_cancel_p99_ms=20.4112",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 1,
+      "delay_us": 1000,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=1 cancel_delay_us=1000 cancels=30 ok=0 ealready=0 enoent=30 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=5.9785 drain_p99_ms=9.86971 probe_nocancel_p50_ms=12.8764 probe_nocancel_p99_ms=24.148 probe_cancel_p50_ms=12.8046 probe_cancel_p99_ms=19.0354",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 8,
+      "delay_us": 0,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=8 cancel_delay_us=0 cancels=120 ok=0 ealready=0 enoent=120 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=18.7882 drain_p99_ms=59.9299 probe_nocancel_p50_ms=26.1956 probe_nocancel_p99_ms=56.081 probe_cancel_p50_ms=23.5589 probe_cancel_p99_ms=57.1601",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 8,
+      "delay_us": 200,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=8 cancel_delay_us=200 cancels=120 ok=0 ealready=0 enoent=120 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=18.0953 drain_p99_ms=54.4806 probe_nocancel_p50_ms=26.1131 probe_nocancel_p99_ms=56.9003 probe_cancel_p50_ms=20.2737 probe_cancel_p99_ms=49.4845",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 8,
+      "delay_us": 1000,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=8 cancel_delay_us=1000 cancels=120 ok=0 ealready=0 enoent=120 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=20.5923 drain_p99_ms=55.3224 probe_nocancel_p50_ms=23.343 probe_nocancel_p99_ms=53.0099 probe_cancel_p50_ms=22.7878 probe_cancel_p99_ms=56.6054",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 16,
+      "delay_us": 0,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=16 cancel_delay_us=0 cancels=240 ok=0 ealready=0 enoent=240 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=34.5893 drain_p99_ms=83.4281 probe_nocancel_p50_ms=36.9775 probe_nocancel_p99_ms=86.8642 probe_cancel_p50_ms=26.2993 probe_cancel_p99_ms=76.0687",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 16,
+      "delay_us": 200,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=16 cancel_delay_us=200 cancels=240 ok=0 ealready=0 enoent=240 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=31.6038 drain_p99_ms=82.3598 probe_nocancel_p50_ms=26.3397 probe_nocancel_p99_ms=81.646 probe_cancel_p50_ms=32.7055 probe_cancel_p99_ms=86.438",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 16,
+      "delay_us": 1000,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=16 cancel_delay_us=1000 cancels=240 ok=0 ealready=0 enoent=240 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=30.3299 drain_p99_ms=91.1651 probe_nocancel_p50_ms=22.4349 probe_nocancel_p99_ms=66.4764 probe_cancel_p50_ms=27.9206 probe_cancel_p99_ms=85.5269",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 1,
+      "delay_us": 0,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=1 cancel_delay_us=0 cancels=30 ok=30 ealready=0 enoent=0 ecanceled_reaped=30 cancel_ok_pct=100 drain_p50_ms=0.068136 drain_p99_ms=0.070649 probe_nocancel_p50_ms=7.64236 probe_nocancel_p99_ms=29.0881 probe_cancel_p50_ms=7.63037 probe_cancel_p99_ms=12.1561",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 1,
+      "delay_us": 200,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=1 cancel_delay_us=200 cancels=30 ok=0 ealready=0 enoent=30 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=8.52815 drain_p99_ms=19.9466 probe_nocancel_p50_ms=8.7117 probe_nocancel_p99_ms=20.3199 probe_cancel_p50_ms=12.0346 probe_cancel_p99_ms=19.354",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 1,
+      "delay_us": 1000,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=1 cancel_delay_us=1000 cancels=30 ok=0 ealready=0 enoent=30 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=6.0519 drain_p99_ms=9.86072 probe_nocancel_p50_ms=13.5866 probe_nocancel_p99_ms=31.5397 probe_cancel_p50_ms=13.15 probe_cancel_p99_ms=21.1154",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 8,
+      "delay_us": 0,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=8 cancel_delay_us=0 cancels=120 ok=120 ealready=0 enoent=0 ecanceled_reaped=120 cancel_ok_pct=100 drain_p50_ms=0.075556 drain_p99_ms=0.099772 probe_nocancel_p50_ms=20.1804 probe_nocancel_p99_ms=56.047 probe_cancel_p50_ms=14.7955 probe_cancel_p99_ms=30.2185",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 8,
+      "delay_us": 200,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=8 cancel_delay_us=200 cancels=120 ok=0 ealready=0 enoent=120 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=18.1202 drain_p99_ms=54.3945 probe_nocancel_p50_ms=20.0348 probe_nocancel_p99_ms=57.269 probe_cancel_p50_ms=20.4458 probe_cancel_p99_ms=44.2975",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 8,
+      "delay_us": 1000,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=8 cancel_delay_us=1000 cancels=120 ok=0 ealready=0 enoent=120 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=21.5219 drain_p99_ms=51.0151 probe_nocancel_p50_ms=22.4895 probe_nocancel_p99_ms=67.936 probe_cancel_p50_ms=19.8329 probe_cancel_p99_ms=56.348",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 16,
+      "delay_us": 0,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=16 cancel_delay_us=0 cancels=240 ok=240 ealready=0 enoent=0 ecanceled_reaped=240 cancel_ok_pct=100 drain_p50_ms=0.09403 drain_p99_ms=0.137567 probe_nocancel_p50_ms=38.53 probe_nocancel_p99_ms=87.129 probe_cancel_p50_ms=14.2179 probe_cancel_p99_ms=59.7091",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 16,
+      "delay_us": 200,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=16 cancel_delay_us=200 cancels=240 ok=0 ealready=0 enoent=240 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=33.5786 drain_p99_ms=87.0427 probe_nocancel_p50_ms=26.3965 probe_nocancel_p99_ms=81.7581 probe_cancel_p50_ms=32.319 probe_cancel_p99_ms=86.8256",
+      "stderr": ""
+    },
+    {
+      "target": "hdd_primary",
+      "path": "/media/storagesystems/D6CAB02ECAB00CAD/csc720-milestone3-linux/mirror-16g.dat",
+      "depth": 16,
+      "delay_us": 1000,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=16 cancel_delay_us=1000 cancels=240 ok=0 ealready=0 enoent=240 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=30.8612 drain_p99_ms=83.0059 probe_nocancel_p50_ms=22.3779 probe_nocancel_p99_ms=66.6349 probe_cancel_p50_ms=27.2675 probe_cancel_p99_ms=85.5268",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 1,
+      "delay_us": 0,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=1 cancel_delay_us=0 cancels=30 ok=0 ealready=0 enoent=30 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=0.076611 drain_p99_ms=0.197508 probe_nocancel_p50_ms=0.108284 probe_nocancel_p99_ms=13.9277 probe_cancel_p50_ms=0.077901 probe_cancel_p99_ms=0.197034",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 1,
+      "delay_us": 200,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=1 cancel_delay_us=200 cancels=30 ok=0 ealready=0 enoent=30 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=0.009282 drain_p99_ms=0.018746 probe_nocancel_p50_ms=0.127064 probe_nocancel_p99_ms=0.194142 probe_cancel_p50_ms=0.128162 probe_cancel_p99_ms=0.175548",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 1,
+      "delay_us": 1000,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=1 cancel_delay_us=1000 cancels=30 ok=0 ealready=0 enoent=30 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=0.045651 drain_p99_ms=0.048007 probe_nocancel_p50_ms=0.192077 probe_nocancel_p99_ms=0.210934 probe_cancel_p50_ms=0.186122 probe_cancel_p99_ms=0.215702",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 8,
+      "delay_us": 0,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=8 cancel_delay_us=0 cancels=120 ok=0 ealready=0 enoent=120 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=0.089686 drain_p99_ms=0.159462 probe_nocancel_p50_ms=0.152275 probe_nocancel_p99_ms=0.207182 probe_cancel_p50_ms=0.109457 probe_cancel_p99_ms=0.216202",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 8,
+      "delay_us": 200,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=8 cancel_delay_us=200 cancels=120 ok=0 ealready=0 enoent=120 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=0.007743 drain_p99_ms=0.016126 probe_nocancel_p50_ms=0.081909 probe_nocancel_p99_ms=0.186399 probe_cancel_p50_ms=0.098268 probe_cancel_p99_ms=0.188063",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 8,
+      "delay_us": 1000,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=8 cancel_delay_us=1000 cancels=120 ok=0 ealready=0 enoent=120 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=0.050399 drain_p99_ms=0.05896 probe_nocancel_p50_ms=0.17188 probe_nocancel_p99_ms=0.219471 probe_cancel_p50_ms=0.183227 probe_cancel_p99_ms=0.207946",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 16,
+      "delay_us": 0,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=16 cancel_delay_us=0 cancels=240 ok=0 ealready=0 enoent=240 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=0.152015 drain_p99_ms=0.216736 probe_nocancel_p50_ms=0.154204 probe_nocancel_p99_ms=0.323346 probe_cancel_p50_ms=0.15587 probe_cancel_p99_ms=0.228494",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 16,
+      "delay_us": 200,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=16 cancel_delay_us=200 cancels=240 ok=0 ealready=0 enoent=240 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=0.048959 drain_p99_ms=0.087577 probe_nocancel_p50_ms=0.117625 probe_nocancel_p99_ms=0.183675 probe_cancel_p50_ms=0.116319 probe_cancel_p99_ms=0.207816",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 16,
+      "delay_us": 1000,
+      "extra": [],
+      "rc": 0,
+      "stdout": "async=0 depth=16 cancel_delay_us=1000 cancels=240 ok=0 ealready=0 enoent=240 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=0.078362 drain_p99_ms=0.123046 probe_nocancel_p50_ms=0.189214 probe_nocancel_p99_ms=0.25761 probe_cancel_p50_ms=0.188075 probe_cancel_p99_ms=0.224078",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 1,
+      "delay_us": 0,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=1 cancel_delay_us=0 cancels=30 ok=30 ealready=0 enoent=0 ecanceled_reaped=30 cancel_ok_pct=100 drain_p50_ms=0.018258 drain_p99_ms=0.032459 probe_nocancel_p50_ms=0.113219 probe_nocancel_p99_ms=0.200302 probe_cancel_p50_ms=0.108508 probe_cancel_p99_ms=0.133952",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 1,
+      "delay_us": 200,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=1 cancel_delay_us=200 cancels=30 ok=0 ealready=0 enoent=30 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=0.024892 drain_p99_ms=0.035409 probe_nocancel_p50_ms=0.1589 probe_nocancel_p99_ms=0.217296 probe_cancel_p50_ms=0.14842 probe_cancel_p99_ms=0.181431",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 1,
+      "delay_us": 1000,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=1 cancel_delay_us=1000 cancels=30 ok=0 ealready=0 enoent=30 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=0.046062 drain_p99_ms=0.049362 probe_nocancel_p50_ms=0.189485 probe_nocancel_p99_ms=0.234126 probe_cancel_p50_ms=0.189335 probe_cancel_p99_ms=0.243743",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 8,
+      "delay_us": 0,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=8 cancel_delay_us=0 cancels=120 ok=108 ealready=12 enoent=0 ecanceled_reaped=108 cancel_ok_pct=90 drain_p50_ms=0.018817 drain_p99_ms=0.178665 probe_nocancel_p50_ms=0.120488 probe_nocancel_p99_ms=0.20267 probe_cancel_p50_ms=0.10973 probe_cancel_p99_ms=0.194408",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 8,
+      "delay_us": 200,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=8 cancel_delay_us=200 cancels=120 ok=0 ealready=0 enoent=120 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=0.033102 drain_p99_ms=0.040744 probe_nocancel_p50_ms=0.115437 probe_nocancel_p99_ms=0.191193 probe_cancel_p50_ms=0.140224 probe_cancel_p99_ms=0.205107",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 8,
+      "delay_us": 1000,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=8 cancel_delay_us=1000 cancels=120 ok=0 ealready=0 enoent=120 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=0.048851 drain_p99_ms=0.054876 probe_nocancel_p50_ms=0.184082 probe_nocancel_p99_ms=0.202999 probe_cancel_p50_ms=0.187885 probe_cancel_p99_ms=0.244572",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 16,
+      "delay_us": 0,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=16 cancel_delay_us=0 cancels=240 ok=207 ealready=29 enoent=4 ecanceled_reaped=207 cancel_ok_pct=86.25 drain_p50_ms=0.05924 drain_p99_ms=0.218712 probe_nocancel_p50_ms=0.133861 probe_nocancel_p99_ms=0.229338 probe_cancel_p50_ms=0.135983 probe_cancel_p99_ms=0.266308",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 16,
+      "delay_us": 200,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=16 cancel_delay_us=200 cancels=240 ok=0 ealready=0 enoent=240 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=0.061836 drain_p99_ms=0.083796 probe_nocancel_p50_ms=0.127019 probe_nocancel_p99_ms=0.196105 probe_cancel_p50_ms=0.123244 probe_cancel_p99_ms=0.174666",
+      "stderr": ""
+    },
+    {
+      "target": "extra_0",
+      "path": "/home/storagesystems/nvme-conf/mirror-a.dat",
+      "depth": 16,
+      "delay_us": 1000,
+      "extra": [
+        "--force-async"
+      ],
+      "rc": 0,
+      "stdout": "async=1 depth=16 cancel_delay_us=1000 cancels=240 ok=0 ealready=0 enoent=240 ecanceled_reaped=0 cancel_ok_pct=0 drain_p50_ms=0.079162 drain_p99_ms=0.109153 probe_nocancel_p50_ms=0.187172 probe_nocancel_p99_ms=0.246752 probe_cancel_p50_ms=0.187187 probe_cancel_p99_ms=0.208293",
+      "stderr": ""
+    }
+  ]
+}
